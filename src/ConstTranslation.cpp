@@ -1,6 +1,8 @@
 #include "ConstTranslation.h"
 
 #include "AeHookBytes.h"
+#include "ConditionScan.h"
+#include "Conditions.h"
 #include "HookUtil.h"
 #include "Manager.h"
 #include "PortedConstFields.h"
@@ -8,6 +10,7 @@
 #include "Settings.h"
 #include "TemplateNames.h"
 #include "TextWrite.h"
+#include "core/ConditionGrammar.h"
 
 namespace
 {
@@ -150,27 +153,36 @@ namespace
 		return std::addressof(RE::TESFullName::GetSparseFullNameMap());
 	}
 
-	// Writes a name without AddChange, so translations never end up in save games (same as upstream)
-	[[nodiscard]] Slot SetName(RE::TESForm* a_form, const std::string& a_text)
+	[[nodiscard]] RE::BGSLocalizedString* OwnNameField(RE::TESForm* a_form)
 	{
 		if (const auto fullName = a_form->As<RE::TESFullName>()) {
-			return Written(TextWrite::Assign(fullName->fullName, a_text));
+			return &fullName->fullName;
 		}
 
 		// Forms without a TESFullName component (STAT, MSTT, SCOL, KYWD, FLST, LIGH, ...) keep names in a sparse map
 		if (const auto sparse = GetSparseNameMap()) {
 			const auto it = sparse->find(a_form);
 			if (it != sparse->end()) {
-				return Written(TextWrite::Assign(it->second, a_text));
+				return &it->second;
 			}
 		}
+		return nullptr;
+	}
 
-		return Slot::kWrongType;
+	// Writes a name without AddChange, so translations never end up in save games (same as upstream)
+	[[nodiscard]] Slot SetName(RE::TESForm* a_form, const std::string& a_text)
+	{
+		const auto name = OwnNameField(a_form);
+		return name ? Written(TextWrite::Assign(*name, a_text)) : Slot::kWrongType;
 	}
 
 	void ApplyNames(const DSD::TranslationStore& a_store, DSD::TypeCode a_type, ApplyStats& a_stats)
 	{
 		a_store.ForEach(a_type, [&](std::uint32_t a_formID, std::uint32_t a_index, const DSD::Entry& a_entry) {
+			if (Conditions::Has(a_entry) && DSD::SupportsConditions(a_type)) {
+				++a_stats.skipped;
+				return;
+			}
 			// Index > 1 is an object template name; only ARMO, WEAP and NPC_ have them (TemplateNames.cpp)
 			if (!ConstTranslation::IsBaseNameIndex(a_index) && !TemplateNames::IsTemplateAwareType(a_type)) {
 				++a_stats.deferred;
@@ -235,6 +247,12 @@ namespace
 	std::uintptr_t           g_npcFullNameVtable{ 0 };
 	constexpr std::ptrdiff_t kNpcFullNameOffset = 288;
 
+	[[nodiscard]] inline RE::TESForm* NpcFromFullNameAE(void* a_name)
+	{
+		return *static_cast<const std::uintptr_t*>(a_name) == g_npcFullNameVtable ?
+		           reinterpret_cast<RE::TESForm*>(static_cast<std::byte*>(a_name) - kNpcFullNameOffset) : nullptr;
+	}
+
 	// TESFullName::CopyComponent(BaseFormComponent*), vtable slot 6, OG Address Library ID 1510422, AE ID 2193213.
 	// NPCs that use a template (or leveled NPCs) copy the name from another NPC. Upstream DSD
 	// (NPCFullNameCopyComponent) writes the source NPC's translation first, so the copy is translated.
@@ -249,15 +267,14 @@ namespace
 			if (a_from && Manager::GetSingleton().EnsureLoaded()) {
 				RE::TESForm* form = nullptr;
 				if constexpr (AE) {
-					if (*reinterpret_cast<const std::uintptr_t*>(a_from) == g_npcFullNameVtable) {
-						form = reinterpret_cast<RE::TESForm*>(reinterpret_cast<std::byte*>(a_from) - kNpcFullNameOffset);
-					}
+					form = NpcFromFullNameAE(a_from);
 				} else {
 					// TESNPC's own RTTI entry is unreliable in CommonLibF4, so cast to TESForm and check the type
 					form = RE::fallout_cast<RE::TESForm*>(a_from);
 				}
 				if (form && form->GetFormType() == RE::ENUM_FORM_ID::kNPC_ && !IsPlayerForm(form)) {
-					if (const auto entry = FindName(Manager::GetSingleton().Store(), DSD::TypeOf("NPC_ FULL"), form)) {
+					ConditionScan::NoteNameCopy(a_this, form);
+					if (const auto entry = FindName(Manager::GetSingleton().Store(), DSD::TypeOf("NPC_ FULL"), form); entry && !Conditions::Has(*entry)) {
 						static_cast<void>(SetName(form, entry->text));  // before the copy, so the result does not matter
 					}
 				}
@@ -473,6 +490,10 @@ namespace
 	void ApplyIndexedField(const DSD::TranslationStore& a_store, const IndexedField& a_field, ApplyStats& a_stats)
 	{
 		a_store.ForEach(a_field.type, [&](std::uint32_t a_formID, std::uint32_t a_index, const DSD::Entry& a_entry) {
+			if (Conditions::Has(a_entry) && a_field.type == DSD::TypeOf("NPC_ SHRT")) {
+				++a_stats.skipped;
+				return;
+			}
 			const auto form = DSD::LookupFormByID(a_formID);
 			if (!form) {
 				++a_stats.formMissing;
@@ -550,6 +571,40 @@ namespace
 
 namespace ConstTranslation
 {
+	bool WriteOwnName(RE::TESForm* a_form, const std::string& a_text)
+	{
+		return SetName(a_form, a_text) != Slot::kWrongType;
+	}
+
+	bool WriteOwnName(RE::TESForm* a_form, const std::string& a_text, bool& a_changed)
+	{
+		const auto slot = SetName(a_form, a_text);
+		a_changed = slot == Slot::kApplied;
+		return slot != Slot::kWrongType;
+	}
+
+	std::optional<std::string> ReadOwnName(RE::TESForm* a_form)
+	{
+		const auto name = OwnNameField(a_form);
+		if (!name) {
+			return std::nullopt;
+		}
+		// Assignment preserves the localization prefix; pass only its payload back to SetName.
+		return std::string{ DSD::LocalizedPayload(*name) };
+	}
+
+	RE::TESForm* NpcFromFullName(RE::TESFullName* a_name)
+	{
+		if (!a_name) {
+			return nullptr;
+		}
+		if (DSD::IsAE()) {
+			return NpcFromFullNameAE(a_name);
+		}
+		const auto form = RE::fallout_cast<RE::TESForm*>(a_name);
+		return form && form->GetFormType() == RE::ENUM_FORM_ID::kNPC_ ? form : nullptr;
+	}
+
 	namespace
 	{
 		// AE: ID 2193213 with its code bytes, the TESFullName vtable (class name, slot 6 = the target), and the TESNPC

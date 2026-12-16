@@ -3,6 +3,7 @@
 #include "AeHookBytes.h"
 #include "Hangul.h"
 #include "HookUtil.h"
+#include "InteriorCells.h"
 #include "Runtime.h"
 #include "Settings.h"
 
@@ -253,15 +254,6 @@ namespace
 		a_out.us += MicrosSince(start);
 	}
 
-	// NiTArray keeps holes: size() counts the non-null slots, and the u16 at +0x12 is one past the highest slot in use
-	// (OG fork layout; AE proven in docs/phaseE-namerefresh-proof.md fact 9). Walk to that index and skip nulls.
-	template <class Array>
-	[[nodiscard]] std::uint16_t HighWater(const Array& a_array)
-	{
-		const auto used = *reinterpret_cast<const std::uint16_t*>(reinterpret_cast<const std::byte*>(std::addressof(a_array)) + 0x12);
-		return static_cast<std::uint16_t>(std::min<std::size_t>(used, a_array.capacity()));
-	}
-
 	struct WalkTotals
 	{
 		std::size_t cells{ 0 };
@@ -391,9 +383,8 @@ namespace
 		std::vector<RE::NiPointer<RE::TESObjectREFR>> buffer;
 
 		auto start = Clock::now();
-		const auto interiorEnd = HighWater(handler->interiorCells);
-		for (std::uint16_t i = 0; i < interiorEnd; ++i) {
-			WalkCell(handler->interiorCells[i], "interior", buffer, interior, refCounts, containers, containerCounts, detail, containerDetail);
+		for (const auto cell : DSD::InteriorCells(handler->interiorCells)) {
+			WalkCell(cell, "interior", buffer, interior, refCounts, containers, containerCounts, detail, containerDetail);
 		}
 		const auto interiorUs = MicrosSince(start);
 

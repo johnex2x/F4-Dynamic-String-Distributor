@@ -1,6 +1,7 @@
 #include "NameDiag.h"
 
 #include "Hangul.h"
+#include "InteriorCells.h"
 
 #include <mutex>
 
@@ -249,8 +250,7 @@ namespace NameDiag
 		std::size_t differ = 0;
 		std::size_t differLines = 0;
 		std::size_t total = 0;
-		for (std::uint32_t i = 0; i < handler->interiorCells.size(); ++i) {
-			const auto cell = handler->interiorCells[i];
+		for (const auto cell : DSD::InteriorCells(handler->interiorCells)) {
 			if (!cell) {
 				continue;
 			}

@@ -1,11 +1,17 @@
 #include "core/TranslationStore.h"
+#include "core/ConditionGrammar.h"
+#include "core/ConditionState.h"
+#include "core/DialogueOptions.h"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <iostream>
 #include <format>
 #include <fstream>
+#include <map>
 
 using namespace DSD;
 
@@ -212,7 +218,9 @@ TEST_CASE("INNR WNAM is matched by the rule's text, this form first", "[store]")
 		Item("00000002|Fallout4.esm", "INNR WNAM", "recognize", 1, orig("Targeting")),
 		Item("00000002|Fallout4.esm", "INNR WNAM", "no original", 2),
 	}));
-	tree.Write("Patch.esp/a.json", Array({ Item("00000001|Fallout4.esm", "INNR WNAM", "patch", 7, orig("Fiery")) }));
+	// Rule texts do not evaluate conditions: this row still applies, and the load counts it for the warning
+	tree.Write("Patch.esp/a.json", Array({ Item("00000001|Fallout4.esm", "INNR WNAM", "patch", 7,
+		orig("Fiery") + R"(,"conditions":["PlayerRef IsInInterior NONE NONE == 1"])") }));
 
 	TranslationStore store;
 	const auto stats = store.Load(tree.Root(), kLoadOrder);
@@ -230,6 +238,7 @@ TEST_CASE("INNR WNAM is matched by the rule's text, this form first", "[store]")
 	CHECK(stats.types.at(innr).stored == 3);
 	CHECK(stats.types.at(innr).shadowed == 1);
 	CHECK(stats.types.at(innr).noOriginal == 1);
+	CHECK(stats.types.at(innr).conditionsIgnored == 1);
 	CHECK(store.HasRuleTexts());
 }
 
@@ -420,4 +429,212 @@ TEST_CASE("debug prefix format", "[store]")
 {
 	CHECK(MakeDebugPrefix(0x0024A003, "Fallout4.esm") == "0024A003|Fallout4.esm|");
 	CHECK(MakeDebugPrefix(0x1, "x.esp") == "00000001|x.esp|");
+}
+
+TEST_CASE("every ESL slot and every local bit round-trip, invalid prefixes cannot alias a form", "[store][property]")
+{
+	for (std::uint32_t i = 0; i < 4096; ++i) {
+		const auto local = (i * 2053 + 11) % 4096;
+		const auto id = ToRuntimeFormID({ "T.esl", 0xFE, i, true }, local | 0xAB123000);
+		REQUIRE(id == 0xFE000000u + i * 4096 + local);
+		REQUIRE(ToFileLocalFormID(id) == local);
+		if (local) REQUIRE(ParseRawFormID(std::format("{:08x}", id)) == local);
+	}
+	for (std::uint32_t i = 0; i < 254; ++i) {
+		const auto local = (i * 0x13579 + 1) & 0xFFFFFFu;
+		const auto id = ToRuntimeFormID({ "T.esp", i }, local | 0xFF000000);
+		REQUIRE(id == (i << 24) + local);
+		REQUIRE(ToFileLocalFormID(id) == local);
+	}
+	for (const auto bad : { "xyzx123", "x123", "ZZ000123", "FEzzz123", "1x10", "0x00x10" }) {
+		CAPTURE(bad);
+		CHECK_FALSE(ParseRawFormID(bad));
+	}
+}
+
+TEST_CASE("conditional index equals filtering final winners across reloads", "[store][property]")
+{
+	TempTree tree;
+	TranslationStore store;
+	constexpr auto type = TypeOf("NPC_ FULL");
+	for (unsigned mask = 0; mask < 32; ++mask) {
+		const auto row = [&](unsigned bit, unsigned id) {
+			return Item(std::format("{:08X}|Fallout4.esm", id), "NPC_ FULL", std::to_string(bit), 1,
+				(mask & (1u << bit)) ? R"("conditions":["Self GetLevel NONE > 0"])" : R"("conditions":[])");
+		};
+		tree.Write("Fallout4.esm/a.json", "\xEF\xBB\xBF" + Array({ row(0, 1), row(1, 1), row(2, 2) }));
+		tree.Write("Patch.esp/b.json", Array({ row(3, 1), row(4, 3) }));
+		const auto stats = store.Load(tree.Root(), kLoadOrder);
+		REQUIRE(stats.filesParsed == 2);
+		REQUIRE(stats.entriesRead == 5);
+		REQUIRE(stats.types.at(type).shadowed == 2);
+		std::vector<const Entry*> actual, expected;
+		store.ForEach(type, [&](auto, auto, const Entry& entry) {
+			if (entry.conditions && !entry.conditions->empty()) expected.push_back(&entry);
+		});
+		store.ForEachConditional(type, [&](auto id, auto index, const Entry& entry) {
+			REQUIRE(store.Find(type, id, index) == &entry);
+			actual.push_back(&entry);
+		});
+		REQUIRE(actual == expected);
+		REQUIRE(store.HasConditions() == ((mask & 28) != 0));
+	}
+	store.Clear();
+	REQUIRE_FALSE(store.HasConditions());
+}
+
+TEST_CASE("PERK choices and INNR positions stay independent when indices and original text collide", "[store][property]")
+{
+	TempTree tree;
+	std::string json = "[";
+	for (unsigned position = 1; position <= 128; ++position) {
+		if (position > 1) json += ',';
+		const auto text = std::to_string(position);
+		json += Item("1|Fallout4.esm", "PERK EPF2", text, 4, R"("choice":)" + text) + ',';
+		json += Item("1|Fallout4.esm", "INNR WNAM", text, 4, R"("original":"same","rule":)" + text);
+	}
+	tree.Write("Fallout4.esm/a.json", json + ']');
+	TranslationStore store;
+	REQUIRE(store.Load(tree.Root(), kLoadOrder).entriesRead == 256);
+	for (unsigned position = 1; position <= 128; ++position) {
+		const auto perk = store.Find(TypeOf("PERK EPF2"), 1, 4, position);
+		REQUIRE(perk);
+		REQUIRE(perk->text == std::to_string(position));
+		const auto text = store.RuleText(1, position, "same");
+		REQUIRE(text);
+		REQUIRE(*text == perk->text);
+		REQUIRE(store.RuleText(1, position, *text) == text);
+		REQUIRE_FALSE(store.RuleText(1, position, "moved"));
+		REQUIRE_FALSE(store.RuleText(2, position, "same"));
+	}
+}
+
+namespace
+{
+	// Simulated engine: the value each "subject function" returns in one game state.
+	using EngineState = std::map<std::string, float, std::less<>>;
+	thread_local const EngineState* g_engine = nullptr;
+
+	[[nodiscard]] bool Compare(float a_value, CompareOp a_op, float a_target)
+	{
+		switch (a_op) {
+		case CompareOp::kEqual: return a_value == a_target;
+		case CompareOp::kNotEqual: return a_value != a_target;
+		case CompareOp::kGreater: return a_value > a_target;
+		case CompareOp::kGreaterEqual: return a_value >= a_target;
+		case CompareOp::kLess: return a_value < a_target;
+		case CompareOp::kLessEqual: return a_value <= a_target;
+		}
+		return false;
+	}
+
+	// The game's chaining: an OR item groups with the next item; the groups are ANDed.
+	// An unknown function fails the test rather than silently evaluating to false.
+	[[nodiscard]] bool Holds(const Entry& a_entry)
+	{
+		if (!a_entry.HasConditions()) {
+			return true;
+		}
+		bool result = true, group = false, open = false;
+		for (const auto& text : *a_entry.conditions) {
+			const auto line = ParseConditionLine(text);
+			REQUIRE(line);
+			const auto key = line->subject + ' ' + line->function;
+			const auto value = g_engine->find(key);
+			INFO(key);
+			REQUIRE(value != g_engine->end());
+			group = group || Compare(value->second, line->op, line->value);
+			open = line->isOr;
+			if (!open) {
+				result = result && group;
+				group = false;
+			}
+		}
+		return open ? result && group : result;  // a trailing OR item closes its group
+	}
+}
+
+TEST_CASE("replay conditional name, rollover and trader choices against a simulated engine state", "[conditions][replay]")
+{
+	TempTree tree;
+	const auto fixture = std::getenv("DSD_REPLAY_JSON");
+	if (fixture && *fixture) {
+		std::ifstream input(fixture, std::ios::binary);
+		REQUIRE(input);
+		tree.Write("overwrite/scene.json", std::string(std::istreambuf_iterator<char>{ input }, {}));
+	} else {
+		tree.Write("overwrite/scene.json", Array({
+			Item("179FF|Fallout4.esm", "NPC_ FULL", "name", 1, R"("conditions":["PlayerRef IsSneaking NONE NONE == 1"])"),
+			Item("34309|Fallout4.esm", "FURN ATTX", "enter", 1, R"("conditions":["Self IsInInterior NONE NONE == 1"])"),
+			Item("212BA6|Fallout4.esm", "INFO RNAM", "trade", 1, R"("conditions":["PlayerRef IsInInterior NONE NONE == 1"])"),
+		}));
+	}
+	// The topic's own name, which the wheel shows when the prompt's condition fails
+	constexpr std::uint32_t kTopic = 0x2468A;
+	tree.Write("Fallout4.esm/topic.json", Array({ Item("2468A|Fallout4.esm", "DIAL FULL", "topic", 1) }));
+	TranslationStore store;
+	const auto stats = store.Load(tree.Root(), kLoadOrder);
+	REQUIRE(stats.filesParsed == 2);
+	REQUIRE(store.Size() == (fixture && *fixture ? 14u : 4u));
+	REQUIRE(store.Size() == stats.entriesRead);
+	const auto topic = store.Find(TypeOf("DIAL FULL"), kTopic, 1);
+	REQUIRE(topic);
+	const auto check = [](const Entry& entry, std::string_view subject, std::string_view function) {
+		REQUIRE(entry.HasConditions());
+		REQUIRE(entry.conditions->size() == 1);
+		const auto line = ParseConditionLine(entry.conditions->front());
+		REQUIRE(line);
+		REQUIRE(line->subject == subject);
+		REQUIRE(line->function == function);
+		REQUIRE(line->op == CompareOp::kEqual);
+		REQUIRE(line->value == 1);
+		REQUIRE_FALSE(entry.text.empty());
+	};
+	const auto npc = store.Find(TypeOf("NPC_ FULL"), 0x179FF, 1);
+	const auto prompt = store.Find(TypeOf("FURN ATTX"), 0x34309, 1);
+	REQUIRE(npc);
+	REQUIRE(prompt);
+	check(*npc, "PlayerRef", "IsSneaking");
+	check(*prompt, "Self", "IsInInterior");
+	// Each decision below comes from the row's own condition text evaluated against the state; the expected
+	// result comes from the state alone. A row whose condition names the wrong subject or function fails.
+	std::optional<std::string> saved;
+	std::string visible = "Codsworth";
+	unsigned traders = 0, states = 0;
+	// Every combination, then back to the first, so the name restore path runs too
+	for (const unsigned bits : { 0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 0u }) {
+		const bool sneaking = bits & 1, playerInside = bits & 2, selfInside = bits & 4;
+		const EngineState state{
+			{ "PlayerRef IsSneaking", sneaking ? 1.0f : 0.0f },
+			{ "PlayerRef IsInInterior", playerInside ? 1.0f : 0.0f },
+			{ "Self IsInInterior", selfInside ? 1.0f : 0.0f },
+		};
+		g_engine = &state;
+		CAPTURE(sneaking, playerInside, selfInside);
+		++states;
+
+		const PromptLook look{ 0x34309, 1234, Holds(*prompt) };
+		const auto* shown = look.MayReplace(1235, prompt->HasConditions()) ? &prompt->text : nullptr;
+		REQUIRE(shown == (selfInside ? &prompt->text : nullptr));
+
+		ApplyConditionalName(saved, Holds(*npc), npc->text, [&] { return std::optional{ visible }; },
+			[&](const std::string& text) { visible = text; return true; });
+		REQUIRE(visible == (sneaking ? npc->text : "Codsworth"));
+
+		const EntryFilter filter = +[](const Entry& a_entry) { return Holds(a_entry); };
+		traders = 0;
+		store.ForEachConditional(TypeOf("INFO RNAM"), [&](auto id, auto, const Entry& entry) {
+			check(entry, "PlayerRef", "IsInInterior");
+			++traders;
+			const std::array chain{ InfoLink{ id, 1, true } };
+			const auto wheel = ResolveWheelOption(store, chain, kTopic, filter);
+			REQUIRE(wheel.entry == (playerInside ? &entry : topic));
+			REQUIRE(wheel.source == (playerInside ? OptionSource::kInfoRnam : OptionSource::kDialFull));
+			REQUIRE(ResolveXdiOption(store, chain, filter).prompt.entry == (playerInside ? &entry : nullptr));
+		});
+	}
+	g_engine = nullptr;
+	REQUIRE(states == 9);
+	REQUIRE(traders == store.Size() - 3);
+	std::cout << "Offline replay: " << store.Size() - 1 << " conditional rows, " << states << " engine states (simulated engine)\n";
 }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(DynamicStringDistributor VERSION 1.0.0 LANGUAGES CXX)
+project(DynamicStringDistributor VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -68,6 +68,7 @@ set(DSD_MSVC_OPTIONS /utf-8 /permissive- /Zc:preprocessor /EHsc /MP /W4 /externa
 # Game-independent core (translation store); linked by the plugin and the tests
 add_library(dsd_core STATIC
 	src/core/ChargenLayout.cpp
+	src/core/ConditionGrammar.cpp
 	src/core/DialogueOptions.cpp
 	src/core/NameSlots.cpp
 	src/core/QuestLogNumbers.cpp
@@ -84,6 +85,8 @@ add_library("${PROJECT_NAME}" SHARED
 	src/main.cpp
 	src/ActivateText.cpp
 	src/BodyPartsChargen.cpp
+	src/ConditionScan.cpp
+	src/Conditions.cpp
 	src/ConstTranslation.cpp
 	src/Dialogue.cpp
 	src/DialogueOptions.cpp
@@ -109,6 +112,16 @@ target_precompile_headers("${PROJECT_NAME}" PRIVATE include/PCH.h)
 
 target_compile_options("${PROJECT_NAME}" PRIVATE ${DSD_MSVC_OPTIONS})
 target_compile_definitions("${PROJECT_NAME}" PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+# Diagnostic build: log each crosshair look (src/ActivateText.cpp). Off for releases.
+option(DSD_TRACE_LOOKS "Log every crosshair look and rollover" OFF)
+if(DSD_TRACE_LOOKS)
+	target_compile_definitions("${PROJECT_NAME}" PRIVATE DSD_TRACE_LOOKS)
+endif()
+# Diagnostic build: log persistent references with 3D that no loaded cell lists (src/ConditionScan.cpp). Off for releases.
+option(DSD_TRACE_PERSISTENT "Log persistent references outside the loaded-cell lists" OFF)
+if(DSD_TRACE_PERSISTENT)
+	target_compile_definitions("${PROJECT_NAME}" PRIVATE DSD_TRACE_PERSISTENT)
+endif()
 target_link_options("${PROJECT_NAME}" PRIVATE
 	"$<$<CONFIG:Release>:/DEBUG:FULL;/OPT:REF;/OPT:ICF;/INCREMENTAL:NO;/PDBALTPATH:$<TARGET_PDB_FILE_NAME:${PROJECT_NAME}>>"
 )
@@ -131,6 +144,7 @@ if(DSD_BUILD_TESTS)
 		tests/Fallout4JsonTests.cpp
 		tests/NameRulesTests.cpp
 		tests/ChargenLayoutTests.cpp
+		tests/ConditionGrammarTests.cpp
 		tests/DialogueOptionsTests.cpp
 		tests/QuestLogNumbersTests.cpp
 	)
@@ -145,3 +159,9 @@ endif()
 
 # Standalone menu refcount fix (its own DLL; not part of DynamicStringDistributor)
 add_subdirectory(plugins/MenuRefCountFix)
+
+# Opt-in, built separately. Never linked into a release DLL.
+option(DSD_BUILD_GAME_PROBE "Build the local F4SE game test driver" OFF)
+if(DSD_BUILD_GAME_PROBE)
+	add_subdirectory(tools/game)
+endif()

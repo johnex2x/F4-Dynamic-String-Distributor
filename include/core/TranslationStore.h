@@ -65,6 +65,8 @@ namespace DSD
 		std::optional<std::string>              original;
 		std::optional<std::vector<std::string>> conditions;
 		std::optional<std::uint32_t>            choice;  // PERK EPF2 only, see TranslationStore::Find
+
+		[[nodiscard]] bool HasConditions() const noexcept { return conditions && !conditions->empty(); }
 	};
 
 	struct LoadStats
@@ -74,6 +76,7 @@ namespace DSD
 			std::size_t stored{ 0 };
 			std::size_t shadowed{ 0 };  // same key already provided by a higher-priority entry
 			std::size_t noOriginal{ 0 };  // INNR WNAM: entries without "original", which cannot be matched
+			std::size_t conditionsIgnored{ 0 };  // INNR WNAM: entries with conditions, which always apply
 		};
 
 		std::size_t filesParsed{ 0 };
@@ -107,6 +110,9 @@ namespace DSD
 
 		using Visitor = std::function<void(std::uint32_t a_formID, std::uint32_t a_index, const Entry& a_entry)>;
 		void ForEach(TypeCode a_type, const Visitor& a_visitor) const;
+		// Only winners with a non-empty condition list. Same order as filtering ForEach.
+		void ForEachConditional(TypeCode a_type, const Visitor& a_visitor) const;
+		[[nodiscard]] bool HasConditions() const noexcept { return !_conditional.empty(); }
 
 		// INNR WNAM is matched by the rule's current text, not by index: mods override the vanilla INNR records,
 		// so an index from one plugin's version does not fit the version the game uses (design decision 2026-10-21).
@@ -147,6 +153,7 @@ namespace DSD
 
 		boost::unordered_flat_map<Key, Entry, KeyHash>          _entries;
 		boost::unordered_flat_map<TypeCode, std::vector<Key>> _keysByType;  // built after Load
+		boost::unordered_flat_map<TypeCode, std::vector<Key>> _conditional;
 
 		using TextMap = boost::unordered_flat_map<std::string, std::string>;  // original -> translation
 		boost::unordered_flat_map<std::uint32_t, TextMap> _ruleTexts;    // INNR form -> its entries

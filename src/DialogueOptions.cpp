@@ -1,6 +1,7 @@
 #include "DialogueOptions.h"
 
 #include "AeHookBytes.h"
+#include "Conditions.h"
 #include "HookUtil.h"
 #include "Manager.h"
 #include "Runtime.h"
@@ -77,10 +78,18 @@ namespace
 		return Settings::GetSingleton().debugLog;
 	}
 
-	// Cap: the log must not flood while the player talks
+	// Cap: the log must not flood while the player talks. Reaching it is logged once, so a reader of the trace
+	// (and the game test) can tell "not traced" from "not replaced".
 	[[nodiscard]] bool TakeTraceSlot()
 	{
-		return TraceEnabled() && g_traceLines.load(std::memory_order_relaxed) < kTraceLimit && g_traceLines.fetch_add(1, std::memory_order_relaxed) < kTraceLimit;
+		if (!TraceEnabled() || g_traceLines.load(std::memory_order_relaxed) > kTraceLimit) {
+			return false;
+		}
+		const auto line = g_traceLines.fetch_add(1, std::memory_order_relaxed);
+		if (line == kTraceLimit) {
+			logger::info("Dialogue options: trace limit of {} entries reached; later options are not traced until the next data load", kTraceLimit);
+		}
+		return line < kTraceLimit;
 	}
 
 	// a_message builds the text, so nothing is formatted after the first time
@@ -222,14 +231,14 @@ namespace
 					firstInfo = chain.links[0].formID;
 					firstTopic = chain.topicFormID;
 				}
-				const auto hit = DSD::ResolveWheelOption(store, chain.Span(), chain.topicFormID);
+				const auto hit = DSD::ResolveWheelOption(store, chain.Span(), chain.topicFormID, &Conditions::AllowsForPlayer);
 				if (!hit || hit.entry->text.empty() || hit.entry->text.size() >= std::numeric_limits<std::uint16_t>::max()) {
 					return false;
 				}
 				DSD::BSStringSet(a_text, hit.entry->text.c_str(), hit.entry->text.size() + 1);
 				replaced = true;
 				if (TakeTraceSlot()) {
-					logger::trace("Wheel option {}: INFO {:08X} topic {:08X} -> {} {:08X}", a_button, chain.links[0].formID, chain.topicFormID, DSD::OptionSourceName(hit.source), hit.formID);
+					logger::trace("Wheel option {}: INFO {:08X} topic {:08X} -> {} {:08X} text={}", a_button, chain.links[0].formID, chain.topicFormID, DSD::OptionSourceName(hit.source), hit.formID, a_text.c_str());
 				}
 				LogFirst(g_firstWheelHit, [&] { return std::format("wheel option replaced (button {}, {}, INFO {:08X})", a_button, DSD::OptionSourceName(hit.source), chain.links[0].formID); });
 				return true;
@@ -241,7 +250,7 @@ namespace
 			// No translation for any captured INFO of this button, or the game never called GetCurrentTopicInfo for it
 			if (TakeTraceSlot()) {
 				if (anyContext) {
-					logger::trace("Wheel option {}: miss, INFO {:08X} topic {:08X}", a_button, firstInfo, firstTopic);
+					logger::trace("Wheel option {}: miss, INFO {:08X} topic {:08X} text={}", a_button, firstInfo, firstTopic, a_text.c_str());
 				} else {
 					logger::trace("Wheel option {}: miss, no captured INFO", a_button);
 				}
@@ -413,7 +422,9 @@ namespace
 		XdiResolved resolved;
 		bool        newest = true;
 		VisitContexts(a_optionID, [&](const Captured& a_captured) {
-			const auto option = DSD::ResolveXdiOption(a_store, a_captured.chain.Span());
+			// Keep the newest INFO in the diagnostic even when both fields are filtered out.
+			if (newest) resolved.infoFormID = a_captured.chain.links[0].formID;
+			const auto option = DSD::ResolveXdiOption(a_store, a_captured.chain.Span(), &Conditions::AllowsForPlayer);
 			if (option.prompt) {
 				resolved = { option, "captured", a_captured.chain.links[0].formID };
 				return true;
@@ -454,7 +465,7 @@ namespace
 			// One lookup per option: the active scene for other layouts, the captured INFOs for the vanilla layout
 			if (id && !vanilla) {
 				if (*id < active.size()) {
-					resolved.option = DSD::ResolveXdiOption(store, MakeChain(active[*id]).Span());
+					resolved.option = DSD::ResolveXdiOption(store, MakeChain(active[*id]).Span(), &Conditions::AllowsForPlayer);
 					resolved.how = "active";
 					resolved.infoFormID = active[*id]->GetFormID();
 				}
@@ -462,8 +473,16 @@ namespace
 				resolved = ResolveCaptured(store, *id);
 			}
 
+			const auto trace = TakeTraceSlot();
+			if (trace) {
+				Value prompt, response;
+				if (GetMember(option, "prompt", &prompt) && prompt.IsString() &&
+				    GetMember(option, "response", &response) && response.IsString()) {
+					logger::trace("XDI original {:08X} prompt={} response={}", resolved.infoFormID, prompt.GetString(), response.GetString());
+				}
+			}
 			if (!resolved.option) {
-				if (TakeTraceSlot()) {
+				if (trace) {
 					logger::trace("XDI option {} (optionID {}): miss, layout {}, INFO {:08X}", i, optionValue, vanilla ? "vanilla" : "other", resolved.infoFormID);
 				}
 				LogFirst(g_firstXdiMiss, [&] { return std::format("XDI option left as is (optionID {}, layout {})", optionValue, vanilla ? "vanilla" : "other"); });
@@ -478,7 +497,13 @@ namespace
 			if (response && !response.entry->text.empty()) {
 				option.SetMember("response", Value{ response.entry->text.c_str() });
 			}
-			if (TakeTraceSlot()) {
+			if (trace) {
+				Value shownPrompt, shownResponse;
+				auto readText = [&](const char* key, Value& out) {
+					return GetMember(option, key, &out) && out.IsString() ? out.GetString() : "";
+				};
+				logger::trace("XDI fields {:08X} prompt={} response={}", resolved.infoFormID,
+					readText("prompt", shownPrompt), readText("response", shownResponse));
 				logger::trace("XDI option {} (optionID {}, {}): INFO {:08X} prompt {} {:08X}, response {} {:08X}", i, optionValue, resolved.how, resolved.infoFormID,
 					prompt ? DSD::OptionSourceName(prompt.source) : "-", prompt.formID, response ? DSD::OptionSourceName(response.source) : "-", response.formID);
 			}

@@ -1,27 +1,17 @@
 #pragma once
 
+#include "core/LocalizedText.h"
+
 // Writes into string fields only when they hold something else. The apply passes run again after every
 // save load, and by then nearly every field already holds the translation; comparing is far cheaper than
 // re-interning the string in the game's string pool.
 namespace TextWrite
 {
-	// A BGSLocalizedString that still holds a "<ID=...>" prefix keeps it when assigned (CommonLibF4 BSFixedString.h,
-	// BGSLocalizedString::operator=; the buffer it builds also counts the terminating NUL), so compare behind the prefix
+	// A BGSLocalizedString that still holds a "<ID=...>" prefix keeps it when assigned, so compare behind the prefix
 	[[nodiscard]] inline bool Holds(const RE::BGSLocalizedString& a_field, std::string_view a_text)
 	{
-		constexpr std::size_t kPrefixLength = 13;  // BGSLocalizedString::PREFIX_LENGTH (private)
 		const std::string_view current = a_field;
-		if (current == a_text) {
-			return true;
-		}
-		if (current.starts_with("<ID=") && current.size() >= kPrefixLength) {
-			auto tail = current.substr(kPrefixLength);
-			if (tail.ends_with('\0')) {
-				tail.remove_suffix(1);
-			}
-			return tail == a_text;
-		}
-		return false;
+		return current == a_text || DSD::LocalizedPayload(current) == a_text;
 	}
 
 	[[nodiscard]] inline bool Holds(const RE::BSFixedStringCS& a_field, std::string_view a_text)

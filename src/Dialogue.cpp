@@ -1,6 +1,7 @@
 #include "Dialogue.h"
 
 #include "AeHookBytes.h"
+#include "Conditions.h"
 #include "HookUtil.h"
 #include "Manager.h"
 #include "Runtime.h"
@@ -35,7 +36,7 @@ namespace
 		return last;
 	}
 
-	[[nodiscard]] const std::string* FindResponseTranslation(RE::TESTopicInfo* a_info, const RE::TESResponse* a_response)
+	[[nodiscard]] const DSD::Entry* FindResponseTranslation(RE::TESTopicInfo* a_info, const RE::TESResponse* a_response)
 	{
 		const auto owner = FindResponseOwner(a_info, a_response);
 		if (!owner) {
@@ -49,7 +50,7 @@ namespace
 			logger::trace("Response: \"{}\" INFO {:08X} owner {:08X} responseID {} -> {}",
 				static_cast<std::string_view>(a_response->responseText), a_info->GetFormID(), owner->GetFormID(), responseID, entry ? "translated" : "no translation");
 		}
-		return entry ? &entry->text : nullptr;
+		return entry;
 	}
 
 	// DialogueResponse::DialogueResponse(topic, info, speaker, response, quest), OG Address Library ID 755245
@@ -64,8 +65,14 @@ namespace
 			}
 
 			if (result && a_info && a_response) {
-				if (const auto translation = FindResponseTranslation(a_info, a_response)) {
-					result->text = *translation;
+				if (const auto entry = FindResponseTranslation(a_info, a_response)) {
+					if (Conditions::Has(*entry)) {
+						Conditions::NoteThread("DialogueResponse");
+						if (!Conditions::Allows(*entry, a_speaker)) {
+							return result;
+						}
+					}
+					result->text = entry->text;
 				}
 			}
 			return result;
@@ -162,7 +169,7 @@ namespace
 			if (!info) {
 				continue;
 			}
-			if (const auto entry = FindPrompt(info->GetFormID())) {
+			if (const auto entry = FindPrompt(info->GetFormID()); entry && !Conditions::Has(*entry)) {
 				prompt = entry->text;
 				++applied;
 			}

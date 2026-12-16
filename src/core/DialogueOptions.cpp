@@ -7,6 +7,11 @@ namespace DSD
 		constexpr auto kPrompt = TypeOf("INFO RNAM");
 		constexpr auto kResponse = TypeOf("INFO NAM1");
 		constexpr auto kTopicName = TypeOf("DIAL FULL");
+
+		[[nodiscard]] const Entry* Filter(const Entry* a_entry, EntryFilter a_filter)
+		{
+			return a_entry && (!a_filter || a_filter(*a_entry)) ? a_entry : nullptr;
+		}
 	}
 
 	std::string_view OptionSourceName(OptionSource a_source) noexcept
@@ -23,15 +28,15 @@ namespace DSD
 		}
 	}
 
-	OptionHit FindInfoPrompt(const TranslationStore& a_store, std::span<const InfoLink> a_chain)
+	OptionHit FindInfoPrompt(const TranslationStore& a_store, std::span<const InfoLink> a_chain, EntryFilter a_filter)
 	{
 		for (const auto& link : a_chain) {
 			if (link.formID == 0) {
 				continue;
 			}
-			auto entry = a_store.Find(kPrompt, link.formID, 1);
+			auto entry = Filter(a_store.Find(kPrompt, link.formID, 1), a_filter);
 			if (!entry) {
-				entry = a_store.Find(kPrompt, link.formID, 0);
+				entry = Filter(a_store.Find(kPrompt, link.formID, 0), a_filter);
 			}
 			if (entry) {
 				return { entry, OptionSource::kInfoRnam, link.formID };
@@ -40,14 +45,14 @@ namespace DSD
 		return {};
 	}
 
-	OptionHit FindInfoResponse(const TranslationStore& a_store, std::span<const InfoLink> a_chain)
+	OptionHit FindInfoResponse(const TranslationStore& a_store, std::span<const InfoLink> a_chain, EntryFilter a_filter)
 	{
 		for (const auto& link : a_chain) {
 			if (link.formID == 0 || !link.hasResponses) {
 				continue;
 			}
 			// The first INFO that owns responses is the owner; a later one in the chain is never tried
-			if (const auto entry = a_store.Find(kResponse, link.formID, link.responseID)) {
+			if (const auto entry = Filter(a_store.Find(kResponse, link.formID, link.responseID), a_filter)) {
 				return { entry, OptionSource::kInfoNam1, link.formID };
 			}
 			return {};
@@ -55,16 +60,16 @@ namespace DSD
 		return {};
 	}
 
-	OptionHit ResolveWheelOption(const TranslationStore& a_store, std::span<const InfoLink> a_chain, std::uint32_t a_topicFormID)
+	OptionHit ResolveWheelOption(const TranslationStore& a_store, std::span<const InfoLink> a_chain, std::uint32_t a_topicFormID, EntryFilter a_filter)
 	{
-		if (const auto hit = FindInfoPrompt(a_store, a_chain)) {
+		if (const auto hit = FindInfoPrompt(a_store, a_chain, a_filter)) {
 			return hit;
 		}
 		if (a_topicFormID != 0) {
 			// Same index rule as the name writer: xTranslator exports FULL with index 1
-			auto entry = a_store.Find(kTopicName, a_topicFormID, 1);
+			auto entry = Filter(a_store.Find(kTopicName, a_topicFormID, 1), a_filter);
 			if (!entry) {
-				entry = a_store.Find(kTopicName, a_topicFormID, 0);
+				entry = Filter(a_store.Find(kTopicName, a_topicFormID, 0), a_filter);
 			}
 			if (entry) {
 				return { entry, OptionSource::kDialFull, a_topicFormID };
@@ -73,8 +78,8 @@ namespace DSD
 		return {};
 	}
 
-	XdiOption ResolveXdiOption(const TranslationStore& a_store, std::span<const InfoLink> a_chain)
+	XdiOption ResolveXdiOption(const TranslationStore& a_store, std::span<const InfoLink> a_chain, EntryFilter a_filter)
 	{
-		return { FindInfoPrompt(a_store, a_chain), FindInfoResponse(a_store, a_chain) };
+		return { FindInfoPrompt(a_store, a_chain, a_filter), FindInfoResponse(a_store, a_chain, a_filter) };
 	}
 }

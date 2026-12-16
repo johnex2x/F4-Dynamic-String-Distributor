@@ -62,11 +62,15 @@ namespace
 
 	[[nodiscard]] bool ReadFile(const std::filesystem::path& a_path, std::string& a_out)
 	{
-		std::ifstream file{ a_path, std::ios::binary };
-		if (!file) {
+		std::ifstream file{ a_path, std::ios::binary | std::ios::ate };
+		const std::streamoff size = file.tellg();
+		if (size < 0 || !file.seekg(0)) {
 			return false;
 		}
-		a_out.assign(std::istreambuf_iterator<char>{ file }, std::istreambuf_iterator<char>{});
+		a_out.resize(static_cast<std::size_t>(size));
+		if (!file.read(a_out.data(), size) || file.peek() != std::char_traits<char>::eof() || file.bad()) {
+			return false;
+		}
 		if (a_out.starts_with("\xEF\xBB\xBF")) {  // UTF-8 BOM
 			a_out.erase(0, 3);
 		}
@@ -180,15 +184,10 @@ namespace DSD
 
 	std::optional<std::uint32_t> ParseRawFormID(std::string_view a_text) noexcept
 	{
-		// Same rules as upstream Utils::convertToFormID:
-		// without "x", an 8-digit ID carries a load-order prefix that is dropped (FE + 3 ESL digits for light plugins)
-		const bool hasX = a_text.find_first_of("xX") != std::string_view::npos;
-		if (hasX) {
-			const auto pos = a_text.find_first_of("xX");
-			a_text.remove_prefix(pos + 1);
-		} else if (a_text.size() == 8) {
-			const bool light = (a_text[0] == 'F' || a_text[0] == 'f') && (a_text[1] == 'E' || a_text[1] == 'e');
-			a_text.remove_prefix(light ? 5 : 2);
+		// Validate all digits before dropping load-order bits, even the discarded prefix.
+		const bool prefixed = a_text.starts_with("0x") || a_text.starts_with("0X");
+		if (prefixed) {
+			a_text.remove_prefix(2);
 		}
 
 		if (a_text.empty() || a_text.size() > 8) {
@@ -197,10 +196,13 @@ namespace DSD
 
 		std::uint32_t value = 0;
 		const auto [ptr, ec] = std::from_chars(a_text.data(), a_text.data() + a_text.size(), value, 16);
-		if (ec != std::errc{} || ptr != a_text.data() + a_text.size() || value == 0) {
+		if (ec != std::errc{} || ptr != a_text.data() + a_text.size()) {
 			return std::nullopt;
 		}
-		return value;
+		if (!prefixed && a_text.size() == 8) {
+			value = ToFileLocalFormID(value);
+		}
+		return value ? std::optional{ value } : std::nullopt;
 	}
 
 	std::uint32_t ToRuntimeFormID(const PluginInfo& a_plugin, std::uint32_t a_raw) noexcept
@@ -230,6 +232,7 @@ namespace DSD
 	{
 		_entries.clear();
 		_keysByType.clear();
+		_conditional.clear();
 		_ruleTexts.clear();
 		_ruleTextsAny.clear();
 		_ruleSlots.clear();
@@ -268,6 +271,9 @@ namespace DSD
 					continue;
 				}
 				++stats.filesParsed;
+				if (data.size() > _entries.size()) {
+					_entries.reserve(_entries.size() + data.size());
+				}
 
 				// Later entries in a file win: walk backwards, keep the first stored
 				for (auto& item : std::views::reverse(data)) {
@@ -307,6 +313,8 @@ namespace DSD
 							++typeStats.noOriginal;
 							continue;
 						}
+						// Rule texts are not in the conditional index (Conditions::Build); the loader warns once
+						typeStats.conditionsIgnored += item.conditions && !item.conditions->empty();
 						if (item.rule) {
 							// a slot entry is for its position only: it stays out of the text lookups
 							const auto slot = SlotKey(key.formID, *item.rule);
@@ -345,8 +353,11 @@ namespace DSD
 			}
 		}
 
-		for (const auto& key : _entries | std::views::keys) {
+		for (const auto& [key, entry] : _entries) {
 			_keysByType[key.type].push_back(key);
+			if (entry.HasConditions()) {
+				_conditional[key.type].push_back(key);
+			}
 		}
 
 		return stats;
@@ -392,6 +403,15 @@ namespace DSD
 
 		for (const auto& key : keys->second) {
 			a_visitor(key.formID, key.index, _entries.at(key));
+		}
+	}
+
+	void TranslationStore::ForEachConditional(TypeCode a_type, const Visitor& a_visitor) const
+	{
+		if (const auto keys = _conditional.find(a_type); keys != _conditional.end()) {
+			for (const auto& key : keys->second) {
+				a_visitor(key.formID, key.index, _entries.at(key));
+			}
 		}
 	}
 

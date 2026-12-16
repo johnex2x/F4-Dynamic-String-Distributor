@@ -157,10 +157,53 @@ TEST_CASE("XDI option: prompt from RNAM, response from the owned NAM1", "[dialog
 	}
 }
 
+TEST_CASE("rejected RNAM falls back to the wheel topic without hiding the XDI response", "[dialogue-options]")
+{
+	const auto store = MakeStore();
+	const std::array chain{ kInfo100 };
+	const auto filter = +[](const Entry& a_entry) { return a_entry.text != "prompt100"; };
+
+	SECTION("wheel falls back to DIAL FULL")
+	{
+		const auto hit = ResolveWheelOption(store, chain, 0x900, filter);
+		REQUIRE(hit);
+		CHECK(hit.source == OptionSource::kDialFull);
+		CHECK(hit.entry->text == "topic900");
+	}
+	SECTION("XDI keeps the independently selected NAM1")
+	{
+		const auto option = ResolveXdiOption(store, chain, filter);
+		CHECK_FALSE(option.prompt);
+		REQUIRE(option.response);
+		CHECK(option.response.entry->text == "line100");
+	}
+}
+
 TEST_CASE("option source names", "[dialogue-options]")
 {
 	CHECK(OptionSourceName(OptionSource::kInfoRnam) == "INFO RNAM");
 	CHECK(OptionSourceName(OptionSource::kInfoNam1) == "INFO NAM1");
 	CHECK(OptionSourceName(OptionSource::kDialFull) == "DIAL FULL");
 	CHECK(OptionSourceName(OptionSource::kNone) == "none");
+}
+
+TEST_CASE("all three-link chains keep response ownership separate from prompt priority", "[dialogue-options][property]")
+{
+	const auto store = MakeStore();
+	const std::array choices{ kInfo100, kInfo200, kInfo300, kInfo400, kShared, InfoLink{} };
+	for (auto a : choices) for (auto b : choices) for (auto c : choices) {
+		const std::array chain{ a, b, c };
+		for (bool reject : { false, true }) {
+			const EntryFilter filter = reject ? +[](const Entry& e) { return e.text != "prompt100"; } : nullptr;
+			std::uint32_t prompt = 0, owner = 0;
+			for (auto link : chain) {
+				if (!prompt && (link.formID == 0x300 || (link.formID == 0x100 && !reject))) prompt = link.formID;
+				if (!owner && link.hasResponses) owner = link.formID;
+			}
+			const auto xdi = ResolveXdiOption(store, chain, filter);
+			REQUIRE(xdi.prompt.formID == prompt);
+			REQUIRE(xdi.response.formID == (owner == 0x100 || owner == 0x200 ? owner : 0));
+			REQUIRE(ResolveWheelOption(store, chain, 0x900, filter).formID == (prompt ? prompt : 0x900));
+		}
+	}
 }
