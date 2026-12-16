@@ -83,8 +83,7 @@ namespace
 	using StateKey = std::tuple<const Table*, const DSD::Entry*, std::uint32_t>;
 	struct NameState
 	{
-		std::optional<std::string> original;
-		RE::TESForm* base{ nullptr };  // used only while the form map still holds it under the key's ID
+		DSD::ConditionalName<RE::TESForm*> name;  // its object is used only while the form map holds it under the key's ID
 		bool shortName{ false };
 	};
 	boost::unordered_flat_map<StateKey, NameState> g_names;
@@ -107,9 +106,8 @@ namespace
 			return false;
 		}
 		auto& state = g_names[key];
-		state.base = a_base;
 		state.shortName = a_shortName;
-		return DSD::ApplyConditionalName(state.original, a_allowed, a_entry.text, [&] {
+		return state.name.Apply(a_base, a_allowed, a_entry.text, [&] {
 			return a_shortName ? PortedConstFields::ReadNpcShortName(a_base) : ConstTranslation::ReadOwnName(a_base);
 		}, write);
 	}
@@ -321,8 +319,8 @@ namespace
 			}
 			for (const auto& key : idle) {
 				const auto& state = g_names.find(key)->second;
-				if (state.original && DSD::LookupFormByID(std::get<2>(key)) == state.base) {
-					writes += Apply(*table, *std::get<1>(key), state.base, state.shortName, false);
+				if (state.name.original && DSD::LookupFormByID(std::get<2>(key)) == state.name.object) {
+					writes += Apply(*table, *std::get<1>(key), state.name.object, state.shortName, false);
 				}
 				g_names.erase(key);
 			}

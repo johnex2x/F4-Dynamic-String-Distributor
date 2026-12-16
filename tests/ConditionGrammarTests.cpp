@@ -206,6 +206,31 @@ TEST_CASE("a shared base's conditional name does not depend on the reference ord
 	}
 }
 
+TEST_CASE("a conditional name saved for one object is never restored onto another with the same form ID", "[conditions]")
+{
+	// One form ID, two objects in turn: the first was translated and deleted, the second reuses its ID
+	std::string alpha = "Alpha", beta = "Beta";
+	std::string* field = &alpha;
+	const auto read = [&] { return std::optional{ *field }; };
+	const auto write = [&](const std::string& text) { *field = text; return true; };
+	ConditionalName<int> name;
+
+	CHECK(name.Apply(1, true, "譯名", read, write));
+	CHECK(alpha == "譯名");
+
+	field = &beta;
+	CHECK(name.Apply(2, true, "譯名", read, write));
+	CHECK(beta == "譯名");
+	CHECK(name.Apply(2, false, "譯名", read, write));
+	CHECK(beta == "Beta");
+
+	// A false answer for a new object with no saved original writes nothing
+	std::string gamma = "Gamma";
+	field = &gamma;
+	CHECK_FALSE(name.Apply(3, false, "譯名", read, write));
+	CHECK(gamma == "Gamma");
+}
+
 TEST_CASE("prompt look keeps its base, age and permission across clock rollover", "[conditions][property]")
 {
 	for (auto base : { 0x00034309u, 0xFEFFFFFFu, 0xFFFFFFFFu }) {

@@ -129,4 +129,24 @@ namespace DSD
 		a_original.reset();
 		return changed;
 	}
+
+	// The saved original of one conditional name, kept per form ID. The game can give a freed ID to a new object
+	// (a leveled copy created after the old one was deleted), so an original saved for another object is dropped
+	// instead of being written onto this one.
+	template <class Object>
+	struct ConditionalName
+	{
+		std::optional<std::string> original;  // engaged while the name holds the translation
+		Object object{};
+
+		template <class Read, class Write>
+		bool Apply(Object a_object, bool a_allowed, const std::string& a_text, Read a_read, Write a_write)
+		{
+			if (object != a_object) {
+				original.reset();
+				object = a_object;
+			}
+			return ApplyConditionalName(original, a_allowed, a_text, a_read, a_write);
+		}
+	};
 }
