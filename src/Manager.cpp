@@ -110,6 +110,9 @@ void Manager::LogStats(const DSD::LoadStats& a_stats, std::chrono::milliseconds 
 			unhandledEntries += typeStats.stored;
 		}
 		logger::info("  {} : {:>6} stored, {:>4} shadowed{}", name, typeStats.stored, typeStats.shadowed, handled ? "" : "  [not handled yet]");
+		if (typeStats.conditionsIgnored) {
+			logger::warn("{}: {} entries have conditions; this type does not evaluate them, they always apply", name, typeStats.conditionsIgnored);
+		}
 	}
 
 	if (unhandledTypes) {

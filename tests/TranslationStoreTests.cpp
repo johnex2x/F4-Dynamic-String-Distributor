@@ -218,7 +218,9 @@ TEST_CASE("INNR WNAM is matched by the rule's text, this form first", "[store]")
 		Item("00000002|Fallout4.esm", "INNR WNAM", "recognize", 1, orig("Targeting")),
 		Item("00000002|Fallout4.esm", "INNR WNAM", "no original", 2),
 	}));
-	tree.Write("Patch.esp/a.json", Array({ Item("00000001|Fallout4.esm", "INNR WNAM", "patch", 7, orig("Fiery")) }));
+	// Rule texts do not evaluate conditions: this row still applies, and the load counts it for the warning
+	tree.Write("Patch.esp/a.json", Array({ Item("00000001|Fallout4.esm", "INNR WNAM", "patch", 7,
+		orig("Fiery") + R"(,"conditions":["PlayerRef IsInInterior NONE NONE == 1"])") }));
 
 	TranslationStore store;
 	const auto stats = store.Load(tree.Root(), kLoadOrder);
@@ -236,6 +238,7 @@ TEST_CASE("INNR WNAM is matched by the rule's text, this form first", "[store]")
 	CHECK(stats.types.at(innr).stored == 3);
 	CHECK(stats.types.at(innr).shadowed == 1);
 	CHECK(stats.types.at(innr).noOriginal == 1);
+	CHECK(stats.types.at(innr).conditionsIgnored == 1);
 	CHECK(store.HasRuleTexts());
 }
 

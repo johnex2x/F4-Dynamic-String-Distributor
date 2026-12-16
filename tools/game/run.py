@@ -10,7 +10,12 @@ import subprocess
 import time
 
 import psutil
+import win32api
 import win32event
+import win32process
+
+SYNCHRONIZE = 0x00100000
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "out"
@@ -176,7 +181,9 @@ def start_mo(lab, start):
             if (p.info["name"] == exe.name and p.info["exe"] and Path(p.info["exe"]) == exe
                     and p.info["create_time"] >= start / 1e9 and "DSD Lab" in p.cmdline()):
                 print("MO2 PID", p.pid, flush=True)
-                return p
+                # Hold a handle so the exit code stays readable even if MO2 exits before the game does
+                handle = win32api.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, p.pid)
+                return p, handle
         time.sleep(0.25)
     raise TimeoutError("No fresh lab MO2 process")
 
@@ -217,19 +224,21 @@ def launch(lab, docs, run, token, game, desktop, strict=True):
     permit = win32event.CreateEvent(None, False, True, "Local\\DSDGameTest-" + token)
     mo_status = None
     try:
-        mo = None if desktop else start_mo(lab, start)
+        mo, mo_handle = (None, None) if desktop else start_mo(lab, start)
         try:
             status = watch_desktop(game, start, token, logdir, mo)
         finally:
-            if mo and mo.is_running():
+            if mo:
                 try:
-                    mo_status = mo.wait(timeout=20)
-                except psutil.TimeoutExpired:
-                    mo.terminate()
-                    mo.wait(timeout=10)
-                    raise
+                    if win32event.WaitForSingleObject(mo_handle, 20000) != win32event.WAIT_OBJECT_0:
+                        mo.terminate()
+                        mo.wait(timeout=10)
+                        raise TimeoutError("MO2 did not exit within 20 s")
+                    mo_status = win32process.GetExitCodeProcess(mo_handle)
+                finally:
+                    mo_handle.Close()
                 if strict:
-                    require(mo_status in (None, 0), f"MO2 exit {mo_status}")
+                    require(mo_status == 0, f"MO2 exit {mo_status}")
     finally:
         permit.Close()
         for name in LOGS + FAULTS:
@@ -340,6 +349,8 @@ def menu_frame(probe, token, mode):
     for line in probe.splitlines():
         if f"MENU {token} nodes=" not in line:
             continue
+        # A walk that hit a node, depth or child limit may have missed a label, so it proves nothing
+        require(re.search(r"nodes=\d+ truncated=0(?: \||$)", line), f"Truncated or unmarked {mode} menu walk: {line[:200]}")
         fields = {}
         for part in line.split(" | ")[1:]:
             path, _, value = part.partition("=")

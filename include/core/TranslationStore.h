@@ -76,6 +76,7 @@ namespace DSD
 			std::size_t stored{ 0 };
 			std::size_t shadowed{ 0 };  // same key already provided by a higher-priority entry
 			std::size_t noOriginal{ 0 };  // INNR WNAM: entries without "original", which cannot be matched
+			std::size_t conditionsIgnored{ 0 };  // INNR WNAM: entries with conditions, which always apply
 		};
 
 		std::size_t filesParsed{ 0 };

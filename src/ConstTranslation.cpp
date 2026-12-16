@@ -589,16 +589,8 @@ namespace ConstTranslation
 		if (!name) {
 			return std::nullopt;
 		}
-		auto text = static_cast<std::string_view>(*name);
 		// Assignment preserves the localization prefix; pass only its payload back to SetName.
-		constexpr std::size_t kPrefixLength = 13;
-		if (text.starts_with("<ID=") && text.size() >= kPrefixLength) {
-			text.remove_prefix(kPrefixLength);
-			if (text.ends_with('\0')) {
-				text.remove_suffix(1);
-			}
-		}
-		return std::string{ text };
+		return std::string{ DSD::LocalizedPayload(*name) };
 	}
 
 	RE::TESForm* NpcFromFullName(RE::TESFullName* a_name)

@@ -56,14 +56,20 @@ namespace
 			if (!Read(args.args[0], "currentTarget", root)) return;
 			std::string fields;
 			int budget = 600;
-			Walk(root, "", 0, fields, budget);
-			log::info("MENU {} nodes={}{}", token, 600 - budget, fields);
+			bool truncated = false;
+			Walk(root, "", 0, fields, budget, truncated);
+			// run.py rejects a truncated walk: a label past a limit would be missing from the check
+			log::info("MENU {} nodes={} truncated={}{}", token, 600 - std::max(budget, 0), truncated ? 1 : 0, fields);
 		}
 	private:
 		Clock::time_point next{};
-		static void Walk(Value& node, std::string path, int depth, std::string& fields, int& budget)
+		static void Walk(Value& node, std::string path, int depth, std::string& fields, int& budget, bool& truncated)
 		{
-			if (!node.IsDisplayObject() || depth > 20 || --budget < 0) return;
+			if (!node.IsDisplayObject()) return;
+			if (depth > 20 || --budget < 0) {
+				truncated = true;
+				return;
+			}
 			Value name, visible, alpha, text, count;
 			if (!Read(node, "visible", visible) || !visible.IsBoolean() || !visible.GetBoolean()) return;
 			if (!Read(node, "alpha", alpha) || !alpha.IsNumber() || !(alpha.GetNumber() > 0)) return;
@@ -73,10 +79,15 @@ namespace
 			if (!Read(node, "numChildren", count)) return;
 			const auto n = count.IsInt() ? count.GetInt() : count.IsUInt() ? static_cast<int>(count.GetUInt()) :
 				count.IsNumber() ? static_cast<int>(count.GetNumber()) : 0;
-			for (int i = 0; i < n && i < 128 && budget > 0; ++i) {
+			if (n > 128) truncated = true;
+			for (int i = 0; i < n && i < 128; ++i) {
+				if (budget <= 0) {
+					truncated = true;
+					break;
+				}
 				Value index(i), child;
 				if (node.Invoke("getChildAt", &child, &index, 1))
-					Walk(child, path + std::format("/{}:", i), depth + 1, fields, budget);
+					Walk(child, path + std::format("/{}:", i), depth + 1, fields, budget, truncated);
 			}
 		}
 	};

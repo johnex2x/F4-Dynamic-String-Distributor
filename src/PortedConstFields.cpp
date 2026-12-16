@@ -66,7 +66,8 @@ namespace PortedConstFields
 	std::optional<std::string> ReadNpcShortName(RE::TESForm* a_form)
 	{
 		if (const auto npc = a_form->As<RE::TESNPC>()) {
-			return std::string{ static_cast<std::string_view>(npc->shortName) };
+			// Assignment preserves the localization prefix; save only its payload for the restore write.
+			return std::string{ DSD::LocalizedPayload(npc->shortName) };
 		}
 		return std::nullopt;
 	}

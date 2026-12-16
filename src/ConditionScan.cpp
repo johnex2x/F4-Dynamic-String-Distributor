@@ -83,7 +83,10 @@ namespace
 	using StateKey = std::tuple<const Table*, const DSD::Entry*, std::uint32_t>;
 	boost::unordered_flat_map<StateKey, std::optional<std::string>> g_originals;
 
-	bool Apply(const Table& a_table, const DSD::Entry& a_entry, RE::TESObjectREFR* a_ref, RE::TESForm* a_base, bool a_shortName)
+	// One name of one base object, decided once per tick over all of its loaded references
+	using NameKey = std::tuple<const DSD::Entry*, RE::TESForm*, bool>;  // entry, base, short name
+
+	bool Apply(const Table& a_table, const DSD::Entry& a_entry, RE::TESForm* a_base, bool a_shortName, bool a_allowed)
 	{
 		const auto write = [&](const std::string& text) {
 			if (a_shortName) {
@@ -93,12 +96,11 @@ namespace
 			static_cast<void>(ConstTranslation::WriteOwnName(a_base, text, changed));
 			return changed;
 		};
-		const bool allowed = Conditions::Allows(a_entry, a_ref);
 		const StateKey key{ &a_table, &a_entry, a_base->GetFormID() };
-		if (!allowed && !g_originals.contains(key)) {
+		if (!a_allowed && !g_originals.contains(key)) {
 			return false;
 		}
-		return DSD::ApplyConditionalName(g_originals[key], allowed, a_entry.text, [&] {
+		return DSD::ApplyConditionalName(g_originals[key], a_allowed, a_entry.text, [&] {
 			return a_shortName ? PortedConstFields::ReadNpcShortName(a_base) : ConstTranslation::ReadOwnName(a_base);
 		}, write);
 	}
@@ -182,6 +184,7 @@ namespace
 			boost::unordered_flat_set<const RE::TESObjectREFR*> handled;
 			const bool skipPlayer = !Settings::GetSingleton().enablePlayerRef;
 			const auto player = skipPlayer ? DSD::GetPlayer() : nullptr;
+			DSD::SharedNameDecisions<NameKey> decisions;
 			const auto process = [&](const Match& a_match) {
 				const auto ref = a_match.ref.get();
 				if (skipPlayer && (ref == player || a_match.base->GetFormID() == 0x7)) {
@@ -191,11 +194,10 @@ namespace
 					return;
 				}
 				++matchedRefs;
-				if (a_match.target.full) {
-					writes += Apply(*table, *a_match.target.full, ref, a_match.base, false);
-				}
-				if (a_match.target.shortName) {
-					writes += Apply(*table, *a_match.target.shortName, ref, a_match.base, true);
+				for (const auto& [entry, shortName] : { std::pair{ a_match.target.full, false }, std::pair{ a_match.target.shortName, true } }) {
+					if (const NameKey key{ entry, a_match.base, shortName }; entry && decisions.Undecided(key)) {
+						decisions.Add(key, Conditions::Allows(*entry, ref));
+					}
 				}
 			};
 
@@ -293,6 +295,10 @@ namespace
 				}
 			}
 			g_totals.persistentOnly += persistentOnly;
+			decisions.ForEach([&](const NameKey& a_key, bool a_allowed) {
+				const auto& [entry, base, shortName] = a_key;
+				writes += Apply(*table, *entry, base, shortName, a_allowed);
+			});
 
 			// Measured before the diagnostic block below, whose second traversal is not part of the scan
 			const auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();

@@ -1,5 +1,10 @@
 #include "core/ConditionGrammar.h"
 #include "core/ConditionState.h"
+#include "core/LocalizedText.h"
+
+#include <algorithm>
+#include <numeric>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -145,6 +150,58 @@ TEST_CASE("conditional names restore the current original for every eight-tick h
 			ApplyConditionalName(original, allowed, "嘎抓【你在潛行】", read, write);
 			REQUIRE(visible == (allowed ? "嘎抓【你在潛行】" : expected));
 			if (!allowed) visible = expected = "external-" + std::to_string(i);
+		}
+	}
+}
+
+TEST_CASE("a localized conditional name keeps one prefix through every eight-tick history", "[conditions][property]")
+{
+	const std::string prefix = "<ID=0001A2B3>";
+	for (unsigned mask = 0; mask < 256; ++mask) {
+		CAPTURE(mask);
+		std::optional<std::string> original;
+		std::string field = prefix + "Nick";
+		// BGSLocalizedString::operator= keeps the field's own prefix and counts the terminating NUL
+		const auto assign = [&](const std::string& text) {
+			field = field.starts_with("<ID=") ? field.substr(0, kLocalizedPrefixLength) + text + '\0' : text;
+			return true;
+		};
+		const auto read = [&] { return std::optional<std::string>{ LocalizedPayload(field) }; };
+		for (unsigned i = 0; i < 8; ++i) {
+			const bool allowed = (mask & (1u << i)) != 0;
+			ApplyConditionalName(original, allowed, "尼克", read, assign);
+			REQUIRE(LocalizedPayload(field) == (allowed ? "尼克" : "Nick"));
+			REQUIRE(field.rfind("<ID=") == 0);
+		}
+	}
+}
+
+TEST_CASE("a shared base's conditional name does not depend on the reference order", "[conditions][property]")
+{
+	for (unsigned count = 1; count <= 4; ++count) {
+		for (unsigned mask = 0; mask < (1u << count); ++mask) {
+			std::vector<unsigned> order(count);
+			std::iota(order.begin(), order.end(), 0u);
+			do {
+				CAPTURE(count, mask, order);
+				std::optional<std::string> original;
+				std::string visible = "Door";
+				const auto read = [&] { return std::optional{ visible }; };
+				const auto write = [&](const std::string& text) { visible = text; return true; };
+				for (int tick = 0; tick < 2; ++tick) {
+					SharedNameDecisions<int> decisions;
+					for (const auto ref : order) {
+						if (decisions.Undecided(0)) decisions.Add(0, ((mask >> ref) & 1) != 0);
+					}
+					unsigned writes = 0;
+					decisions.ForEach([&](int, bool allowed) {
+						++writes;
+						ApplyConditionalName(original, allowed, "門", read, write);
+					});
+					REQUIRE(writes == 1);
+					REQUIRE(visible == (mask != 0 ? "門" : "Door"));
+				}
+			} while (std::next_permutation(order.begin(), order.end()));
 		}
 	}
 }

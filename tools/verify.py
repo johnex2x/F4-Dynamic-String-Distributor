@@ -48,6 +48,7 @@ def verify():
                    ("Games", "SteamLibrary", "Program Files (x86)/Steam", "Steam")])
     replay = ROOT / ".scratch/phaseF/test-1.1.0/zz_DSD_ConditionTest.json"
     fixtures = [root, esm]
+    labels = {}  # artifact key for files whose name alone is not unique (every game is Fallout4.exe)
     if replay.is_file() or "DSD_REPLAY_JSON" in os.environ:
         fixtures.append(fixture("DSD_REPLAY_JSON", [replay]))
     else:
@@ -97,15 +98,22 @@ def verify():
         fixtures.extend([config, ROOT / "src/AeHookBytes.h", RUN / "compatibility.json"])
         for version, game in spec["versions"].items():
             fixtures.extend([Path(game), Path(spec["library"]) / f"version-{version}.bin"])
+            labels[Path(game)] = f"{version}/{Path(game).name}"
         print(f"Static checks: {len(compatibility)} runtimes, "
               f"{sum(c['signature_checks'] for c in compatibility.values())} AE signatures")
     else:
         print("No runtime fixture configuration. Executable compatibility was not checked.")
+    artifacts = {}
+    for path in [*fixtures, *binaries, result]:
+        key = labels.get(path, path.name)
+        if key in artifacts:
+            raise RuntimeError(f"Two evidence files share the key {key}")
+        artifacts[key] = fingerprint(path)
     summary = {"scope": "offline only", "compatibility": compatibility, "cases": len(cases), "skips": 0,
                "properties": sum("[property]" in c.get("tags") for c in cases),
                "integration": sum("[integration]" in c.get("tags") for c in cases),
                "assertions": int(report.find("OverallResults").get("successes")),
-               "artifacts": {p.name: fingerprint(p) for p in [*fixtures, *binaries, result]}}
+               "artifacts": artifacts}
     (RUN / "verified.json").write_text(json.dumps(summary, indent=2), encoding="utf8")
     print((RUN / "tests.log").read_text(encoding="utf8", errors="replace"))
 

@@ -313,6 +313,8 @@ namespace DSD
 							++typeStats.noOriginal;
 							continue;
 						}
+						// Rule texts are not in the conditional index (Conditions::Build); the loader warns once
+						typeStats.conditionsIgnored += item.conditions && !item.conditions->empty();
 						if (item.rule) {
 							// a slot entry is for its position only: it stays out of the text lookups
 							const auto slot = SlotKey(key.formID, *item.rule);

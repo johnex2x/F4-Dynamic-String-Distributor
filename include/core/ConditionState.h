@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -87,6 +88,31 @@ namespace DSD
 				++kept;
 			}
 		}
+	};
+
+	// A name lives on the base object, which every reference of it shares. One scan collects a single decision per
+	// name: it shows the translation while the condition holds for any loaded reference, whatever the walk order.
+	template <class Key>
+	class SharedNameDecisions
+	{
+	public:
+		// False once a reference has allowed the name: the remaining references cannot change the decision.
+		[[nodiscard]] bool Undecided(const Key& a_key) const
+		{
+			const auto it = _allowed.find(a_key);
+			return it == _allowed.end() || !it->second;
+		}
+
+		void Add(const Key& a_key, bool a_allowed) { _allowed[a_key] |= a_allowed; }
+
+		template <class F>
+		void ForEach(F a_func) const
+		{
+			for (const auto& [key, allowed] : _allowed) a_func(key, allowed);
+		}
+
+	private:
+		std::map<Key, bool> _allowed;
 	};
 
 	// Save the original once per true interval. Never replace it with the translation.
