@@ -262,7 +262,7 @@ namespace
 		Command("qqq");
 	}
 
-	enum class Step { menu, room, spawn, save, load, indoors, outside, restore, reload, check, travel, talk, options, leave, diner, market, face };
+	enum class Step { menu, room, spawn, save, load, indoors, outside, restore, reload, check, travel, talk, options, leave, diner, market, face, shared };
 	void Tick()
 	{
 		static Step step = Step::menu;
@@ -411,8 +411,75 @@ namespace
 			if (ms < 20000) return;
 			if (!renamed) return Finish("ACTIVATOR_NOT_RENAMED");
 			if (!placedRenamed) return Finish("PLACED_NOT_RENAMED");
-			next(Step::restore);
-			Command("player.placeatme 179FF 1");
+			next(Step::shared);
+			break;
+		}
+		case Step::shared: {
+			// Two references of one base (Old State House sign 1DE6FB, only placed here) share its name, while their
+			// condition (Self GetDistance PlayerRef < 600) differs. The name must follow "any reference allows it",
+			// whichever reference the scan reaches last: near one second, near one first, then neither.
+			constexpr std::uint32_t kShared = 0x1DE6FB;
+			static int phase = 0;
+			static auto phaseStart = Clock::now();
+			static std::string sharedOriginal;
+			static std::array<std::uint32_t, 2> refs{};
+			static float px{};
+			static unsigned ok = 0, samples = 0;
+			const auto translated = "Shared-" + token;
+			const auto inPhase = Clock::now() - phaseStart;
+			const auto moveX = [](std::uint32_t a_ref, float a_x) { Command(std::format("{:08X}.setpos x {:.1f}", a_ref, a_x)); };
+			const auto begin = [&](int a_phase) {
+				phase = a_phase;
+				phaseStart = Clock::now();
+				ok = samples = 0;
+			};
+			// Each check phase waits 3 s for the scan (fUpdateInterval 1), then samples for 5 s
+			const auto check = [&](const std::string& a_expected, const char* a_label) {
+				if (inPhase < 3s) return false;
+				++samples;
+				ok += Name(kShared) == a_expected;
+				if (inPhase < 8s) return false;
+				log::info("SHARED phase={} {} ok={} of {}", phase, a_label, ok, samples);
+				return true;
+			};
+			if (phase == 0) {
+				sharedOriginal = Name(kShared);
+				if (sharedOriginal.empty() || sharedOriginal == translated) return Finish("SHARED_BAD_BASE");
+				px = player->GetPosition().x;
+				Command(std::format("player.placeatme {:X} 2", kShared));
+				begin(1);
+			} else if (phase == 1) {
+				if (inPhase < 2s) return;
+				std::vector<std::uint32_t> found;
+				{
+					const RE::BSAutoLock<RE::BSSpinLock> lock{ cell->spinLock };
+					for (const auto& ref : cell->references) {
+						const auto base = ref ? ref->GetObjectReference() : nullptr;
+						if (base && base->GetFormID() == kShared && ref->loadedData) found.push_back(static_cast<std::uint32_t>(ref->GetFormID()));
+					}
+				}
+				if (found.size() != 2) return Finish("SHARED_NOT_PLACED");
+				refs = { found[0], found[1] };
+				log::info("SHARED refs {:08X} {:08X} base {:08X} original={}", refs[0], refs[1], kShared, sharedOriginal);
+				moveX(refs[0], px + 2000.0f);  // first far, second near
+				begin(2);
+			} else if (phase == 2) {
+				if (!check(translated, "near=second")) return;
+				if (ok != samples) return Finish("SHARED_NEAR_SECOND_NOT_TRANSLATED");
+				moveX(refs[0], px);  // first near, second far
+				moveX(refs[1], px + 2000.0f);
+				begin(3);
+			} else if (phase == 3) {
+				if (!check(translated, "near=first")) return;
+				if (ok != samples) return Finish("SHARED_NEAR_FIRST_NOT_TRANSLATED");
+				moveX(refs[0], px + 2000.0f);  // both far
+				begin(4);
+			} else if (phase == 4) {
+				if (!check(sharedOriginal, "near=none")) return;
+				if (ok != samples) return Finish("SHARED_NOT_RESTORED");
+				next(Step::restore);
+				Command("player.placeatme 179FF 1");
+			}
 			break;
 		}
 		case Step::restore:

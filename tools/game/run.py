@@ -137,6 +137,9 @@ def stage(lab, profile, run, token, started, mode, source, binaries=None, names=
         # A target created after the cache was filled (Probe.cpp, Step::outside)
         rows.append({"form_id": "001DE6F6|Fallout4.esm", "type": "ACTI FULL", "index": 1, "string": "Placed-" + token,
                      "conditions": ["PlayerRef IsInInterior NONE NONE == 0"]})
+        # Two references of one base with different answers (Probe.cpp, Step::shared)
+        rows.append({"form_id": "001DE6FB|Fallout4.esm", "type": "ACTI FULL", "index": 1, "string": "Shared-" + token,
+                     "conditions": ["Self GetDistance PlayerRef NONE < 600"]})
     if mode:
         for ident in (0x237B6, 0x237BC, 0x237B4, 0x13862E, 0x13862F, 0x237BA, 0x13862B, 0x13862C, 0x13862D):
             for kind, prefix in (("INFO RNAM", "P"), ("INFO NAM1", "R")):
@@ -256,7 +259,7 @@ def evaluate(run, token, profile, hashes, start):
     require(f"READY {token} pid=" in probe and f"RESULT {token} PASS" in probe and "COMMAND qqq" in probe,
             "Probe did not finish")
     require("POSTSAVE 1" in probe and "POSTLOAD 2" in probe, "Missing game save or reload")
-    require("Conditions: 3 entries with conditions, 3 compiled, 0 ignored" in dsd,
+    require("Conditions: 4 entries with conditions, 4 compiled, 0 ignored" in dsd,
             "Unexpected condition compilation")
     require(re.search(r"NPC_ FULL\s*:\s*2 stored,\s*0 shadowed", dsd) and
             re.search(r"NPC_ FULL\s*:\s*0 applied .*0 form missing,\s*0 wrong type,\s*0 deferred,\s*2 skipped", dsd),
@@ -291,6 +294,13 @@ def evaluate(run, token, profile, hashes, start):
     placed = re.search(r"PLACED renamed (\d+) ms after placement", probe)
     require(placed and int(placed[1]) <= 2500, "Placed activator not renamed within 2.5 s")
     cache["placed_renamed_ms"] = int(placed[1])
+    # A shared base name follows "any loaded reference allows it", whichever reference the scan reaches last
+    shared = {}
+    for phase, label, ok, samples in re.findall(r"SHARED phase=(\d) (near=\w+) ok=(\d+) of (\d+)", probe):
+        require(int(samples) >= 6 and ok == samples, f"Shared base {label}: {ok} of {samples} samples as expected")
+        shared[label] = int(samples)
+    require(set(shared) == {"near=second", "near=first", "near=none"}, f"Missing shared base phases: {sorted(shared)}")
+    cache["shared_base_samples"] = shared
     saves = [p for p in (profile / "saves").glob("*.fos") if p.name.lower() == f"dsd{token}.fos"
              and p.stat().st_size > 0 and p.stat().st_mtime_ns >= start]
     require(len(saves) == 1, f"Expected one new local save, found {len(saves)}")
@@ -298,7 +308,7 @@ def evaluate(run, token, profile, hashes, start):
             "save_sha256": digest(saves[0]), "logs": {p.name: digest(p) for p in run.glob("*.log")},
             "persistent_cache": cache,
             "scope": "game fields, player exclusion, indoor/outdoor, two loads, condition scan, "
-                     "persistent cache hit rate and reach, clean exit"}
+                     "persistent cache hit rate and reach, shared base names, clean exit"}
 
 
 TOTALS = re.compile(r"totals: kept (\d+) of (\d+), refreshed load (\d+) table (\d+) 60 s (\d+), "
