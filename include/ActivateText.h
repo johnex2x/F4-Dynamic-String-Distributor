@@ -9,4 +9,7 @@ namespace ActivateText
 
 	// Builds the lookup table and logs the result (call once when game data is ready)
 	void Apply();
+
+	// Stops condition checks until the next Apply (call when the game unloads its data: the store is about to be cleared)
+	void SuspendConditions();
 }

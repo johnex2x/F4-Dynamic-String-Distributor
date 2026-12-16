@@ -1,5 +1,6 @@
 #include "ConstTranslation.h"
 #include "core/NameSlots.h"
+#include "Hangul.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -61,4 +62,41 @@ TEST_CASE("FULL index: NPC_ keeps the own name last", "[names]")
 	CHECK(ResolveFullIndex(NameLayout::kOwnLast, true, 0, 0).kind == Kind::kOwn);
 	CHECK(ResolveFullIndex(NameLayout::kOwnLast, true, 0, 2).kind == Kind::kNone);
 	CHECK(OwnNameIndex(NameLayout::kOwnLast, true, 0) == 1);
+}
+
+TEST_CASE("named template slots form a bijection in either layout", "[names][property]")
+{
+	using Kind = NameSlot::Kind;
+	for (auto layout : { NameLayout::kOwnFirst, NameLayout::kOwnLast }) {
+		for (bool own : { false, true }) {
+			for (unsigned n = 0; n <= 64; ++n) {
+				unsigned seen = 0, base = 0;
+				const unsigned total = n ? n + own : 1;
+				for (unsigned i = 1; i <= total; ++i) {
+					const auto slot = ResolveFullIndex(layout, own, n, i);
+					if (slot.kind == Kind::kOwn) {
+						++base;
+						REQUIRE(i == OwnNameIndex(layout, own, n));
+					} else {
+						REQUIRE(slot.kind == Kind::kTemplate);
+						REQUIRE(slot.templateIndex == seen);
+						++seen;
+					}
+				}
+				REQUIRE(seen == n);
+				REQUIRE(base == unsigned(own || !n));
+				REQUIRE(ResolveFullIndex(layout, own, n, total + 1).kind == Kind::kNone);
+			}
+		}
+	}
+}
+
+TEST_CASE("container name gate accepts precisely the Hangul syllables among three-byte BMP characters", "[names][property]")
+{
+	for (unsigned cp = 0x800; cp < 0x10000; ++cp) {
+		if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+		const char bytes[]{ char(0xE0 | (cp >> 12)), char(0x80 | ((cp >> 6) & 63)), char(0x80 | (cp & 63)) };
+		const auto name = std::string("[Tag] ") + std::string(bytes, 3) + " 名稱";
+		REQUIRE(HasHangul(name) == (cp >= 0xAC00 && cp <= 0xD7A3));
+	}
 }

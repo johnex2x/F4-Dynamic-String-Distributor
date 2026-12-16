@@ -214,3 +214,33 @@ TEST_CASE("every QUST CNAM entry in Fallout4.json maps to a journal entry in Fal
 	}
 	CHECK(mismatched == 0);
 }
+
+TEST_CASE("blank journal entries never consume numbers for any eight-entry mask", "[quest-log][property]")
+{
+	for (unsigned mask = 0; mask < 256; ++mask) {
+		for (bool localized : { false, true }) {
+			Bytes body;
+			for (unsigned i = 0; i < 8; ++i) {
+				if (i % 4 == 0) body = Join({ body, Sub("INDX", U16(i == 0 ? 10 : 20)) });
+				const bool visible = (mask & (1u << i)) != 0;
+				body = Join({ body, Sub("QSDT", { 0 }), Sub("CNAM", localized ?
+					StringID(visible ? 1 : 0) : Text(visible ? "X" : " \t")) });
+			}
+			const auto bytes = Join({ Record("TES4", 0, Sub("HEDR", Bytes(12)), false, localized ? 0x80 : 0),
+				Group("QUST", 0, Record("QUST", 0x800, body, (mask & 1) != 0)) });
+			std::istringstream plugin{ std::string{ bytes.begin(), bytes.end() }, std::ios::binary };
+			const auto quest = ReadQuestLogNumbers(plugin).at(0x800);
+			unsigned count = 0;
+			for (unsigned i = 0; i < 8; ++i) {
+				const auto actual = quest.Find(i < 4 ? 10 : 20, static_cast<std::uint8_t>(i % 4));
+				if (mask & (1u << i)) {
+					++count;
+					REQUIRE(actual == count);
+				} else {
+					REQUIRE_FALSE(actual);
+				}
+			}
+			REQUIRE(quest.Size() == count);
+		}
+	}
+}

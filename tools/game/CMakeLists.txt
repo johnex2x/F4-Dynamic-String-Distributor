@@ -1,0 +1,8 @@
+project(DSDGameProbe VERSION 0.1.0 LANGUAGES CXX)
+configure_file("${CMAKE_SOURCE_DIR}/cmake/Plugin.h.in" "${CMAKE_CURRENT_BINARY_DIR}/Plugin.h" @ONLY)
+add_library(DSDGameProbe SHARED EXCLUDE_FROM_ALL Probe.cpp)
+target_include_directories(DSDGameProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_SOURCE_DIR}/src")
+target_compile_features(DSDGameProbe PRIVATE cxx_std_23)
+target_compile_options(DSDGameProbe PRIVATE ${DSD_MSVC_OPTIONS})
+target_compile_definitions(DSDGameProbe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(DSDGameProbe PRIVATE CommonLibF4::CommonLibF4 dbghelp)

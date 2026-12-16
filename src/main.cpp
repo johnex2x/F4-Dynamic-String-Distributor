@@ -1,5 +1,7 @@
 #include "ActivateText.h"
 #include "BodyPartsChargen.h"
+#include "ConditionScan.h"
+#include "Conditions.h"
 #include "ConstTranslation.h"
 #include "Dialogue.h"
 #include "DialogueOptions.h"
@@ -59,6 +61,10 @@ namespace
 			// and sends it with false when the Mods menu unloads the data before a reload
 			if (!a_message->data) {
 				logger::info("GameDataReady(false): game data is being unloaded");
+				ConditionScan::Suspend();
+				if (features.activateText) {
+					ActivateText::SuspendConditions();
+				}
 				if (features.runtimeText) {
 					RuntimeText::Reset();
 				}
@@ -82,6 +88,11 @@ namespace
 					} else {
 						Manager::GetSingleton().EnsureLoaded();
 					}
+				});
+				timer.Run("conditions", [] {
+					const auto& store = Manager::GetSingleton().Store();
+					Conditions::Build(store);
+					ConditionScan::Rebuild(store);
 				});
 				if (features.constTranslation) {
 					timer.Run("const", [] { ConstTranslation::ApplyAll(); });
@@ -119,6 +130,7 @@ namespace
 		case F4SE::MessagingInterface::kPostLoadGame:
 		case F4SE::MessagingInterface::kNewGame:
 			if (!features.constTranslation && !features.miscTypes && !features.bodyParts && !features.nameRefresh && !features.nameDiag) {
+				ConditionScan::OnGameLoaded();
 				break;  // AE: none of the re-applied features is on
 			}
 			// The ReconstructForms hook upstream uses has no known OG ID; re-apply names here instead
@@ -149,6 +161,10 @@ namespace
 				NameDiag::WalkLoaded("after");
 			}
 			spdlog::default_logger()->flush();
+			ConditionScan::OnGameLoaded();
+			break;
+		case F4SE::MessagingInterface::kPreLoadGame:
+			ConditionScan::OnPreLoadGame();
 			break;
 		case F4SE::MessagingInterface::kPreSaveGame:
 			if (features.nameDiag && Settings::GetSingleton().diagnoseNames) {

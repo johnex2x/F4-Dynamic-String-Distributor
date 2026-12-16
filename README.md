@@ -19,13 +19,48 @@ cmake --build --preset release
 
 Output: `build/Release/DynamicStringDistributor.dll` and the optional `build/plugins/MenuRefCountFix/Release/MenuRefCountFix.dll`.
 
+## Unattended offline checks
+
+Run `python tools/verify.py` with Python 3.11+ after configuring the preset once. It uses
+the existing vcpkg packages and a separate build tree. It never installs a DLL into the game.
+Each run writes binaries, logs, the test catalog and XML under `out/runs/<run-id>/`.
+Only a complete run with zero skipped tests writes `verified.json`. A nonzero exit
+means the checks failed or the required inputs were unavailable.
+
+The runner looks for `F4SE/Plugins/DynamicStringDistributor` in the checkout or a parent
+and checks common Steam library paths. Override with `DSD_TRANSLATION_ROOT` and
+`DSD_FALLOUT4_ESM`. The integration suite expects the 118,799-entry Fallout4.json fixture.
+It replays the local Phase F JSON when available (override with `DSD_REPLAY_JSON`),
+otherwise it uses three synthetic rows. Engine answers are simulated. This does not
+validate F4SE callbacks, runtime memory layouts, visible HUD text or frame timing.
+
+For read-only checks against local executables, the runner uses `out/runtime-fixtures.json`
+or the path in `DSD_RUNTIME_FIXTURES`. This option requires the Python package `pefile`.
+Set `library` to the Address Library directory and `versions` to an object mapping
+`1-10-163-0`, `1-11-191-0`, `1-11-221-0` and `1-11-240-0` to their respective EXE paths.
+It verifies the script table for each build and the expected masked code signatures on AE.
+Without the configuration, the summary marks compatibility as null.
+
+### Unattended Fallout 4 lab
+
+`python tools/verify.py --game` runs those offline checks first and starts the isolated
+[AE game test](tools/game/README.md) only on success. Run from an interactive Windows
+desktop with Steam signed in and the game and MO2 closed. No input is needed during
+the test. The game will open a window. The game test writes its own saves in a
+separate portable MO2 instance and backs up shared F4SE logs before launch.
+Add `--dialogue` to run separate vanilla and XDI conversations with Takahashi.
+This requires the local Extended Dialogue Interface mod described in the lab guide.
+
+Form IDs accept hexadecimal digits and an optional leading `0x` or `0X`.
+Invalid load-order prefixes are rejected even if the remaining digits would identify a record.
+
 ## Changes from the original
 
 - Ported to Fallout 4 with F4SE and CommonLibF4 (OG 1.10.163). The translation JSON format stays compatible with SSE-DSD.
 - Adds Fallout 4 hooks: dialogue options (vanilla wheel and XDI), crosshair prompts, character creation text, leveled-list and template names.
 - Runs on AE 1.11.x. CMake applies two small patches to CommonLibF4 (`cmake/patches/`): runtime detection, and an atomic Scaleform `AddRef`.
 - `MenuRefCountFix.dll` (`plugins/MenuRefCountFix/`) is a separate, optional F4SE plugin. CommonLibF4's Scaleform `RefCountImpl::AddRef` increments the plain count instead of the atomic one, and plugins built with it inline that code. In two known builds (Upscaling 1.1.1, Addictol) this race caused a crash or hang after leaving a workbench on AE. The DLL patches only those exact builds (24 bytes must match) and leaves any other version alone. DynamicStringDistributor.dll itself does not touch other plugins.
-- JSON `conditions` are read but not evaluated yet: an entry with conditions applies unconditionally. Fallout 4 additions: `rule` (INNR WNAM) and `choice` (PERK EPF2); INNR WNAM entries need `original`.
+- JSON `conditions` are evaluated, following the Skyrim DSD, for these types: NPC_ FULL, NPC_ SHRT, ACTI FULL, FLOR FULL (checked every `fUpdateInterval` seconds on loaded references), ACTI/FLOR/FURN ATTX (when the crosshair text is built), INFO NAM1 (speaker), INFO RNAM and DIAL FULL (player). Entries of other types with conditions apply unconditionally; the log warns once per type. When a condition is false, the translation is not written and the game's own text shows. Differences from the Skyrim DSD: a condition line that does not parse turns the whole entry off (logged); a named subject that is not found fails the entry instead of falling back to Self; `fUpdateInterval` 0 or less turns the periodic check off, and it counts real seconds; in the XDI dialogue list the INFO NAM1 preview is checked against the player, not the speaker. Proof for AE: `docs/phaseF-conditions-proof.md`. Fallout 4 additions: `rule` (INNR WNAM) and `choice` (PERK EPF2); INNR WNAM entries need `original`.
 - Developed with the help of AI coding assistants (Claude and Codex).
 
 ## INNR WNAM entries

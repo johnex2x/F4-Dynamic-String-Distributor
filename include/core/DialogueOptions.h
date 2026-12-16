@@ -39,15 +39,18 @@ namespace DSD
 		explicit operator bool() const noexcept { return entry != nullptr; }
 	};
 
+	// Rejected entries behave like missing translations.
+	using EntryFilter = bool (*)(const Entry&);
+
 	// INFO RNAM of the first INFO in the chain that has one. xTranslator exports RNAM with index 1; upstream DSD files use no index.
-	[[nodiscard]] OptionHit FindInfoPrompt(const TranslationStore& a_store, std::span<const InfoLink> a_chain);
+	[[nodiscard]] OptionHit FindInfoPrompt(const TranslationStore& a_store, std::span<const InfoLink> a_chain, EntryFilter a_filter = nullptr);
 
 	// INFO NAM1 of the response the chain owns, keyed like the DialogueResponse hook: the first INFO of the chain that owns
 	// responses, with the responseID of its first response.
-	[[nodiscard]] OptionHit FindInfoResponse(const TranslationStore& a_store, std::span<const InfoLink> a_chain);
+	[[nodiscard]] OptionHit FindInfoResponse(const TranslationStore& a_store, std::span<const InfoLink> a_chain, EntryFilter a_filter = nullptr);
 
 	// Vanilla dialogue wheel: INFO RNAM, then DIAL FULL of the topic (a_topicFormID 0: no topic known)
-	[[nodiscard]] OptionHit ResolveWheelOption(const TranslationStore& a_store, std::span<const InfoLink> a_chain, std::uint32_t a_topicFormID);
+	[[nodiscard]] OptionHit ResolveWheelOption(const TranslationStore& a_store, std::span<const InfoLink> a_chain, std::uint32_t a_topicFormID, EntryFilter a_filter = nullptr);
 
 	// XDI option list: its prompt and response fields are replaced independently.
 	// The prompt is INFO RNAM only; with no RNAM XDI shows the response field, so INFO NAM1 is looked up as well.
@@ -59,5 +62,5 @@ namespace DSD
 		explicit operator bool() const noexcept { return prompt || response; }
 	};
 
-	[[nodiscard]] XdiOption ResolveXdiOption(const TranslationStore& a_store, std::span<const InfoLink> a_chain);
+	[[nodiscard]] XdiOption ResolveXdiOption(const TranslationStore& a_store, std::span<const InfoLink> a_chain, EntryFilter a_filter = nullptr);
 }

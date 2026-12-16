@@ -13,7 +13,7 @@ public:
 	void Load();
 
 	bool  enablePlayerRef{ false };
-	float updateInterval{ 5.0f };  // seconds, scaled by game time; <= 0 disables updates
+	float updateInterval{ 5.0f };  // real seconds between condition scans (ConditionScan); <= 0 disables, below 0.1 counts as 0.1
 	bool  debugLog{ false };
 	bool  debugInfo{ false };
 	bool  diagnoseNames{ false };  // on: read-only [NameDiag] log lines about display names that stay Korean

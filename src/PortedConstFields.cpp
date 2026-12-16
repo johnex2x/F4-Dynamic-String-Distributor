@@ -1,5 +1,6 @@
 #include "PortedConstFields.h"
 
+#include "Conditions.h"
 #include "Manager.h"
 #include "Runtime.h"
 #include "Settings.h"
@@ -62,12 +63,20 @@ namespace PortedConstFields
 		return Written(TextWrite::Assign(npc->shortName, a_text));
 	}
 
+	std::optional<std::string> ReadNpcShortName(RE::TESForm* a_form)
+	{
+		if (const auto npc = a_form->As<RE::TESNPC>()) {
+			return std::string{ static_cast<std::string_view>(npc->shortName) };
+		}
+		return std::nullopt;
+	}
+
 	void ApplyNpcShortName(RE::TESForm* a_npc)
 	{
 		const auto& store = Manager::GetSingleton().Store();
 		const auto  type = DSD::TypeOf("NPC_ SHRT");
 		const auto  entry = store.Find(type, a_npc->GetFormID(), 1);
-		if (const auto found = entry ? entry : store.Find(type, a_npc->GetFormID(), 0)) {
+		if (const auto found = entry ? entry : store.Find(type, a_npc->GetFormID(), 0); found && !Conditions::Has(*found)) {
 			static_cast<void>(WriteNpcShortName(a_npc, 1, found->text));
 		}
 	}

@@ -20,6 +20,7 @@ namespace PortedConstFields
 	Slot WriteLoadScreenText(RE::TESForm* a_form, std::uint32_t a_index, const std::string& a_text);
 	Slot WriteMagicDescription(RE::TESForm* a_form, std::uint32_t a_index, const std::string& a_text);
 	Slot WriteNpcShortName(RE::TESForm* a_form, std::uint32_t a_index, const std::string& a_text);
+	[[nodiscard]] std::optional<std::string> ReadNpcShortName(RE::TESForm* a_form);
 	Slot WriteMapMarkerName(RE::TESForm* a_form, std::uint32_t a_index, const std::string& a_text);
 	Slot WriteRegionMapName(RE::TESForm* a_form, std::uint32_t a_index, const std::string& a_text);
 	// a_choice: 1-based position among the perk's Activate choices (the entry's "choice"), 0 = every choice with the index

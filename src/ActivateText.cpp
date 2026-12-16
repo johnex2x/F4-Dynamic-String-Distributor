@@ -1,10 +1,12 @@
 #include "ActivateText.h"
 
 #include "AeHookBytes.h"
+#include "Conditions.h"
 #include "HookUtil.h"
 #include "Manager.h"
 #include "Runtime.h"
 #include "Settings.h"
+#include "core/ConditionState.h"
 
 // ACTI/FLOR/FURN ATTX (activate prompt, index 1, keyed by the base form ID).
 //
@@ -33,21 +35,31 @@ namespace
 	// Offset from FallHook RuntimeHudRolloverActionPatch.cpp kPrimaryActionSlot.
 	constexpr std::size_t kActionSlot = 0x08;
 
-	// FallHook uses the same 1000 ms window between GetActivateText and ShowRollover
-	constexpr std::uint32_t kMaxContextAgeMs = 1000;
-
 	struct Tables
 	{
 		// Base form ID -> BSFixedStringCS entry pointer (the entries are kept alive by a leaked vector, see Apply)
 		boost::unordered_flat_map<std::uint32_t, const void*> entries;
+		boost::unordered_flat_map<std::uint32_t, const DSD::Entry*> conditionEntries;
 	};
 
 	// Replaced as a whole, so hooks on other threads never see a half-built table
 	std::atomic<std::shared_ptr<const Tables>> g_tables;
 
-	// Latest looked-at base form: low 32 bits = base form ID, high 32 bits = GetTickCount64 low bits.
-	// One atomic word, so the two hooks (possibly on different threads) never read a torn pair.
-	std::atomic<std::uint64_t> g_lastLook{ 0 };
+	std::atomic<DSD::PromptLook> g_lastLook{ DSD::PromptLook{ 0, 0, false } };
+	static_assert(decltype(g_lastLook)::is_always_lock_free);
+	// True while the current table has an entry with conditions; without one the hook never loads the table
+	std::atomic<bool> g_anyConditional{ false };
+
+	// Only conditional evaluations dereference store entries. Drain them before Reload clears the store.
+	std::mutex g_conditionLock;
+	bool g_conditionsSuspended = false;
+
+#ifdef DSD_TRACE_LOOKS
+	// Diagnostic build only (CMake option DSD_TRACE_LOOKS): one line per change of the looked-at reference
+	// and per change of what ShowRollover shows, capped so a long session cannot flood the log.
+	std::atomic<int> g_traceLines{ 0 };
+	[[nodiscard]] bool TraceAllowed() { return g_traceLines.fetch_add(1, std::memory_order_relaxed) < 400; }
+#endif
 
 	// TESObjectREFR::GetActivateText(BSString& out), OG Address Library ID 1077221
 	// (ID and signature from FallHook src/110163/RuntimeActivationContextHook.cpp, kGetActivateTextID).
@@ -60,7 +72,36 @@ namespace
 			const auto base = a_this ? a_this->GetObjectReference() : nullptr;
 			const auto baseID = base ? static_cast<std::uint32_t>(base->GetFormID()) : 0u;
 			const auto tick = static_cast<std::uint32_t>(::GetTickCount64());
-			g_lastLook.store((static_cast<std::uint64_t>(tick) << 32) | baseID, std::memory_order_release);
+			const auto tables = g_anyConditional.load(std::memory_order_acquire) ? g_tables.load(std::memory_order_acquire) : nullptr;
+#ifdef DSD_TRACE_LOOKS
+			{
+				static std::atomic<std::uint64_t> lastPair{ 0 };
+				const auto refID = a_this ? static_cast<std::uint32_t>(a_this->GetFormID()) : 0u;
+				const auto pair = (static_cast<std::uint64_t>(refID) << 32) | baseID;
+				if (lastPair.exchange(pair) != pair && TraceAllowed()) {
+					const auto all = g_tables.load(std::memory_order_acquire);
+					logger::info("[Look] GetActivateText ref {:08X} base {:08X} type {:02X} in table {} conditional {} result {} out \"{}\" thread {}",
+						refID, baseID, base ? static_cast<unsigned>(base->GetFormType()) : 0u, all && all->entries.contains(baseID),
+						all && all->conditionEntries.contains(baseID), result, a_out.c_str() ? a_out.c_str() : "", ::GetCurrentThreadId());
+				}
+			}
+#endif
+			if (tables && tables->conditionEntries.contains(baseID)) {
+				const std::scoped_lock lock{ g_conditionLock };
+				if (g_conditionsSuspended || tables != g_tables.load(std::memory_order_acquire)) {
+					return result;
+				}
+				Conditions::NoteThread("GetActivateText");
+				const bool allowed = Conditions::Allows(*tables->conditionEntries.at(baseID), a_this);
+#ifdef DSD_TRACE_LOOKS
+				if (TraceAllowed()) {
+					logger::info("[Look] GetActivateText base {:08X} condition {}", baseID, allowed ? "true" : "false");
+				}
+#endif
+				g_lastLook.store({ baseID, tick, allowed }, std::memory_order_release);
+				return result;
+			}
+			g_lastLook.store({ baseID, tick, false }, std::memory_order_release);
 			return result;
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -78,11 +119,16 @@ namespace
 			const void*  original = nullptr;
 
 			const auto look = g_lastLook.load(std::memory_order_acquire);
-			const auto age = static_cast<std::uint32_t>(::GetTickCount64()) - static_cast<std::uint32_t>(look >> 32);
-			if (a_parameters && age <= kMaxContextAgeMs) {
+			const auto now = static_cast<std::uint32_t>(::GetTickCount64());
+			if (a_parameters && look.MayReplace(now, false)) {
 				const auto tables = g_tables.load(std::memory_order_acquire);
-				const auto it = tables ? tables->entries.find(static_cast<std::uint32_t>(look)) : decltype(tables->entries)::const_iterator{};
-				if (tables && it != tables->entries.end()) {
+				const auto baseID = look.base;
+				const auto it = tables ? tables->entries.find(baseID) : decltype(tables->entries)::const_iterator{};
+				// A reload clears the look before publishing its new table. Recheck conditional
+				// permission after acquiring that table so an old grant cannot authorize new text.
+				if (tables && it != tables->entries.end() &&
+					DSD::PromptMayShow(look, now, !tables->conditionEntries.empty() && tables->conditionEntries.contains(baseID),
+						[] { return g_lastLook.load(std::memory_order_acquire); })) {
 					const auto field = reinterpret_cast<const void**>(static_cast<std::byte*>(a_parameters) + kActionSlot);
 					// Only replace a slot that already holds a string, as FallHook does
 					if (*field && reinterpret_cast<std::uintptr_t>(*field) >= 0x10000) {
@@ -93,6 +139,24 @@ namespace
 				}
 			}
 
+#ifdef DSD_TRACE_LOOKS
+			{
+				static std::atomic<std::uint64_t> lastShown{ 0 };
+				const auto field = a_parameters ? reinterpret_cast<const void**>(static_cast<std::byte*>(a_parameters) + kActionSlot) : nullptr;
+				const auto shown = field ? reinterpret_cast<std::uintptr_t>(*field) : 0u;
+				const auto key = (static_cast<std::uint64_t>(look.base) << 32) ^ shown ^ (slot ? 1u : 0u);
+				if (lastShown.exchange(key) != key && TraceAllowed()) {
+					const auto tables = g_tables.load(std::memory_order_acquire);
+					const auto baseID = look.base;
+					const auto text = field && shown >= 0x10000 ? static_cast<std::string_view>(*reinterpret_cast<const RE::BSFixedStringCS*>(field)) : std::string_view{};
+					logger::info("[Look] ShowRollover look base {:08X} age {} ms in table {} conditional {} allowed bit {} replaced {} slot \"{}\" (original \"{}\") thread {}",
+						baseID, look.Age(now), tables && tables->entries.contains(baseID), tables && tables->conditionEntries.contains(baseID),
+						look.Allowed(), slot != nullptr, text,
+						slot && reinterpret_cast<std::uintptr_t>(original) >= 0x10000 ? static_cast<std::string_view>(*reinterpret_cast<const RE::BSFixedStringCS*>(&original)) : std::string_view{},
+						::GetCurrentThreadId());
+				}
+			}
+#endif
 			func(a_this, a_parameters);
 
 			if (slot) {
@@ -120,6 +184,13 @@ namespace ActivateText
 		}
 		HookUtil::InstallPrologueHook<GetActivateText>(1077221, "TESObjectREFR::GetActivateText");
 		HookUtil::InstallPrologueHook<ShowRollover>(414044, "HUDRollover::ShowRollover");
+	}
+
+	void SuspendConditions()
+	{
+		const std::scoped_lock lock{ g_conditionLock };
+		g_conditionsSuspended = true;
+		g_lastLook.store({ 0, 0, false }, std::memory_order_release);
 	}
 
 	void Apply()
@@ -156,12 +227,22 @@ namespace ActivateText
 				}
 				auto& fixed = keepAlive->emplace_back(a_entry.text.c_str());
 				tables->entries.insert_or_assign(a_formID, *reinterpret_cast<const void* const*>(std::addressof(fixed)));
+				if (Conditions::Has(a_entry)) {
+					tables->conditionEntries.insert_or_assign(a_formID, &a_entry);
+				} else {
+					tables->conditionEntries.erase(a_formID);
+				}
 				++applied;
 			});
 			logger::info("{} : {:>6} activate texts ready, {:>4} form missing, {:>4} wrong type",
 				DSD::TypeCodeToString(type), applied, formMissing, wrongType);
 		}
 
+		const std::scoped_lock lock{ g_conditionLock };
+		g_lastLook.store({ 0, 0, false }, std::memory_order_release);
+		const bool anyConditional = !tables->conditionEntries.empty();
 		g_tables.store(std::move(tables), std::memory_order_release);
+		g_anyConditional.store(anyConditional, std::memory_order_release);
+		g_conditionsSuspended = false;
 	}
 }
