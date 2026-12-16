@@ -140,6 +140,9 @@ def stage(lab, profile, run, token, started, mode, source, binaries=None, names=
         # Two references of one base with different answers (Probe.cpp, Step::shared)
         rows.append({"form_id": "001DE6FB|Fallout4.esm", "type": "ACTI FULL", "index": 1, "string": "Shared-" + token,
                      "conditions": ["Self GetDistance PlayerRef NONE < 600"]})
+        # A short name written and restored (Probe.cpp: SHORT lines compare the stored bytes)
+        rows.append({"form_id": "0015384F|Fallout4.esm", "type": "NPC_ SHRT", "index": 1, "string": "Short-" + token,
+                     "conditions": ["PlayerRef IsInInterior NONE NONE == 1"]})
     if mode:
         for ident in (0x237B6, 0x237BC, 0x237B4, 0x13862E, 0x13862F, 0x237BA, 0x13862B, 0x13862C, 0x13862D):
             for kind, prefix in (("INFO RNAM", "P"), ("INFO NAM1", "R")):
@@ -259,7 +262,7 @@ def evaluate(run, token, profile, hashes, start):
     require(f"READY {token} pid=" in probe and f"RESULT {token} PASS" in probe and "COMMAND qqq" in probe,
             "Probe did not finish")
     require("POSTSAVE 1" in probe and "POSTLOAD 2" in probe, "Missing game save or reload")
-    require("Conditions: 4 entries with conditions, 4 compiled, 0 ignored" in dsd,
+    require("Conditions: 5 entries with conditions, 5 compiled, 0 ignored" in dsd,
             "Unexpected condition compilation")
     require(re.search(r"NPC_ FULL\s*:\s*2 stored,\s*0 shadowed", dsd) and
             re.search(r"NPC_ FULL\s*:\s*0 applied .*0 form missing,\s*0 wrong type,\s*0 deferred,\s*2 skipped", dsd),
@@ -295,12 +298,26 @@ def evaluate(run, token, profile, hashes, start):
     require(placed and int(placed[1]) <= 2500, "Placed activator not renamed within 2.5 s")
     cache["placed_renamed_ms"] = int(placed[1])
     # A shared base name follows "any loaded reference allows it", whichever reference the scan reaches last
+    # The read-back distances must match each phase: near is well inside 600 units, far well outside.
     shared = {}
-    for phase, label, ok, samples in re.findall(r"SHARED phase=(\d) (near=\w+) ok=(\d+) of (\d+)", probe):
+    near = {"near=second": (False, True), "near=first": (True, False), "near=none": (False, False),
+            "near=again": (True, False)}
+    for phase, label, ok, samples, d0, d1 in re.findall(
+            r"SHARED phase=(\d) (near=\w+) ok=(\d+) of (\d+) dist=(-?\d+),(-?\d+)", probe):
         require(int(samples) >= 6 and ok == samples, f"Shared base {label}: {ok} of {samples} samples as expected")
-        shared[label] = int(samples)
-    require(set(shared) == {"near=second", "near=first", "near=none"}, f"Missing shared base phases: {sorted(shared)}")
-    cache["shared_base_samples"] = shared
+        for distance, is_near in zip((int(d0), int(d1)), near[label]):
+            require(0 <= distance < 400 if is_near else distance > 1000, f"Shared base {label}: distances {d0}, {d1}")
+        shared[label] = {"samples": int(samples), "distances": [int(d0), int(d1)]}
+    require(set(shared) == set(near), f"Missing shared base phases: {sorted(shared)}")
+    require(re.search(r"SHARED unloaded name=.* original", probe), "Shared base name not restored once unloaded")
+    cache["shared_base"] = shared
+    # The short name is written behind its own localization prefix and restored byte for byte
+    raw = dict(re.findall(r"SHORT (base|translated|restored) raw=([0-9A-F]*)", probe))
+    require(set(raw) == {"base", "translated", "restored"} and raw["base"] and raw["restored"] == raw["base"],
+            f"Short name not restored exactly: {raw}")
+    base = bytes.fromhex(raw["base"])
+    cache["short_name"] = {"localized_prefix": base.startswith(b"<ID="), "base": base.decode("utf8", "replace"),
+                           "translated": bytes.fromhex(raw["translated"]).decode("utf8", "replace")}
     saves = [p for p in (profile / "saves").glob("*.fos") if p.name.lower() == f"dsd{token}.fos"
              and p.stat().st_size > 0 and p.stat().st_mtime_ns >= start]
     require(len(saves) == 1, f"Expected one new local save, found {len(saves)}")
@@ -308,7 +325,8 @@ def evaluate(run, token, profile, hashes, start):
             "save_sha256": digest(saves[0]), "logs": {p.name: digest(p) for p in run.glob("*.log")},
             "persistent_cache": cache,
             "scope": "game fields, player exclusion, indoor/outdoor, two loads, condition scan, "
-                     "persistent cache hit rate and reach, shared base names, clean exit"}
+                     "persistent cache hit rate and reach, shared base names, unloaded base restore, "
+                     "NPC short name restore, clean exit"}
 
 
 TOTALS = re.compile(r"totals: kept (\d+) of (\d+), refreshed load (\d+) table (\d+) 60 s (\d+), "

@@ -118,6 +118,44 @@ namespace
 		return std::string(value);
 	}
 
+	std::string ToHex(std::string_view a_text)
+	{
+		std::string hex;
+		for (const auto c : a_text) hex += std::format("{:02X}", static_cast<unsigned char>(c));
+		return hex;
+	}
+
+	// TESNPC::shortName as stored, localization prefix and NUL included, in hex so the log keeps every byte
+	std::string ShortRaw(std::uint32_t id)
+	{
+		auto* form = DSD::LookupFormByID(id);
+		auto* npc = form ? form->As<RE::TESNPC>() : nullptr;
+		return npc ? ToHex(npc->shortName) : std::string{};
+	}
+
+	// The short name as shown: behind any localization prefix
+	std::string ShortName(std::uint32_t id)
+	{
+		auto* form = DSD::LookupFormByID(id);
+		auto* npc = form ? form->As<RE::TESNPC>() : nullptr;
+		if (!npc) return {};
+		auto value = static_cast<std::string_view>(npc->shortName);
+		if (value.starts_with("<ID=") && value.size() >= 13) value.remove_prefix(13);
+		if (value.ends_with('\0')) value.remove_suffix(1);
+		return std::string(value);
+	}
+
+	// Distance from the player to a reference, or -1 when it is not found
+	float DistanceTo(std::uint32_t id)
+	{
+		auto* form = DSD::LookupFormByID(id);
+		auto* ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+		const auto player = DSD::GetPlayer();
+		if (!ref || !player) return -1.0f;
+		const auto a = ref->GetPosition(), b = player->GetPosition();
+		return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
+	}
+
 	void Command(const std::string& text)
 	{
 		log::info("COMMAND {}", text);
@@ -269,7 +307,12 @@ namespace
 		static auto since = Clock::now();
 		static std::uint32_t room{};
 		static std::string original;
+		static std::string shortBase;  // kShort's short name before any write, in hex
+		static std::string sharedOriginal;
+		static bool shortLogged = false;
 		static unsigned loads{};
+		constexpr std::uint32_t kShort = 0x15384F;  // Calvin Whitaker: friendly, a SHRT short name, no template (no leveled copy)
+		constexpr std::uint32_t kShared = 0x1DE6FB;
 		const auto elapsed = Clock::now() - since;
 		auto next = [&](Step state) {
 			step = state;
@@ -284,7 +327,9 @@ namespace
 			if (elapsed < 10s) return;
 			const auto cap = Name(0xF);
 			original = Name(0x179FF);
+			shortBase = ShortRaw(kShort);
 			log::info("BASE cap={} npc={} player={}", cap, original, Name(0x7));
+			log::info("SHORT base raw={}", shortBase);
 			if (!DSD::LookupFormByID(0x7)) return Finish("MISSING_PLAYER");
 			if (NoDsd()) {
 				if (cap == "DSD-" + token) return Finish("DSD_PRESENT");
@@ -369,6 +414,7 @@ namespace
 			room = id;
 			next(Step::spawn);
 			Command("player.placeatme 179FF 1");
+			Command(std::format("player.placeatme {:X} 1", kShort));
 			break;
 		case Step::spawn:
 			if (!inside || id != room) return;
@@ -376,7 +422,8 @@ namespace
 			Command("save DSD" + token);
 			break;
 		case Step::indoors:
-			if (id != room || !inside || name != "Inside-" + token) return;
+			if (id != room || !inside || name != "Inside-" + token || ShortName(kShort) != "Short-" + token) return;
+			log::info("SHORT translated raw={}", ShortRaw(kShort));
 			next(Step::outside);
 			Command("coc SanctuaryExt");
 			break;
@@ -417,11 +464,10 @@ namespace
 		case Step::shared: {
 			// Two references of one base (Old State House sign 1DE6FB, only placed here) share its name, while their
 			// condition (Self GetDistance PlayerRef < 600) differs. The name must follow "any reference allows it",
-			// whichever reference the scan reaches last: near one second, near one first, then neither.
-			constexpr std::uint32_t kShared = 0x1DE6FB;
+			// whichever reference the scan reaches last: near one second, near one first, then neither. The last phase
+			// brings one near again; Step::check then expects the original once no reference is loaded at all.
 			static int phase = 0;
 			static auto phaseStart = Clock::now();
-			static std::string sharedOriginal;
 			static std::array<std::uint32_t, 2> refs{};
 			static float px{};
 			static unsigned ok = 0, samples = 0;
@@ -439,7 +485,8 @@ namespace
 				++samples;
 				ok += Name(kShared) == a_expected;
 				if (inPhase < 8s) return false;
-				log::info("SHARED phase={} {} ok={} of {}", phase, a_label, ok, samples);
+				// Read back where the references actually are: the setpos commands alone prove nothing
+				log::info("SHARED phase={} {} ok={} of {} dist={:.0f},{:.0f}", phase, a_label, ok, samples, DistanceTo(refs[0]), DistanceTo(refs[1]));
 				return true;
 			};
 			if (phase == 0) {
@@ -477,13 +524,26 @@ namespace
 			} else if (phase == 4) {
 				if (!check(sharedOriginal, "near=none")) return;
 				if (ok != samples) return Finish("SHARED_NOT_RESTORED");
+				moveX(refs[0], px);  // first near again, so the name holds the translation when both unload
+				begin(5);
+			} else if (phase == 5) {
+				if (!check(translated, "near=again")) return;
+				if (ok != samples) return Finish("SHARED_NEAR_AGAIN_NOT_TRANSLATED");
 				next(Step::restore);
 				Command("player.placeatme 179FF 1");
+				Command(std::format("player.placeatme {:X} 1", kShort));
 			}
 			break;
 		}
 		case Step::restore:
 			if (inside || name != original) return;
+			// The restored short name must be the stored bytes from before any write, prefix included
+			if (const auto raw = ShortRaw(kShort); raw != shortBase) {
+				if (elapsed < 12s) return;
+				log::info("SHORT restored raw={}", raw);
+				return Finish("SHORT_NOT_RESTORED");
+			}
+			if (!std::exchange(shortLogged, true)) log::info("SHORT restored raw={}", shortBase);
 			if (mode == "survey") {
 				log::info("SITE Sanctuary {:08X}", id);
 				next(Step::diner);
@@ -515,9 +575,21 @@ namespace
 			next(Step::reload);
 			Command("load DSD" + token);
 			break;
-		case Step::check:
-			if (inside && id == room && name == "Inside-" + token && Name(0xF) == "DSD-" + token) Finish("PASS");
+		case Step::check: {
+			// The save predates the two signs, so after the load no reference of their base exists: the name the
+			// scan last translated must return to the original.
+			const auto shared = Name(kShared);
+			if (shared != sharedOriginal) {
+				if (elapsed < 12s) return;
+				log::info("SHARED unloaded name={}", shared);
+				return Finish("SHARED_NOT_RESTORED_UNLOADED");
+			}
+			if (inside && id == room && name == "Inside-" + token && Name(0xF) == "DSD-" + token && ShortName(kShort) == "Short-" + token) {
+				log::info("SHARED unloaded name={} original", shared);
+				Finish("PASS");
+			}
 			break;
+		}
 		default: break;
 		}
 	}

@@ -79,9 +79,15 @@ namespace
 	Copies g_copies;
 
 	// A store reload can reuse an entry's address. The retained table distinguishes those lifetimes.
-	// An engaged original means the last evaluation was true. Save loads do not reset this state.
+	// An engaged original means the name holds the translation. Save loads do not reset this state.
 	using StateKey = std::tuple<const Table*, const DSD::Entry*, std::uint32_t>;
-	boost::unordered_flat_map<StateKey, std::optional<std::string>> g_originals;
+	struct NameState
+	{
+		std::optional<std::string> original;
+		RE::TESForm* base{ nullptr };  // used only while the form map still holds it under the key's ID
+		bool shortName{ false };
+	};
+	boost::unordered_flat_map<StateKey, NameState> g_names;
 
 	// One name of one base object, decided once per tick over all of its loaded references
 	using NameKey = std::tuple<const DSD::Entry*, RE::TESForm*, bool>;  // entry, base, short name
@@ -97,10 +103,13 @@ namespace
 			return changed;
 		};
 		const StateKey key{ &a_table, &a_entry, a_base->GetFormID() };
-		if (!a_allowed && !g_originals.contains(key)) {
+		if (!a_allowed && !g_names.contains(key)) {
 			return false;
 		}
-		return DSD::ApplyConditionalName(g_originals[key], a_allowed, a_entry.text, [&] {
+		auto& state = g_names[key];
+		state.base = a_base;
+		state.shortName = a_shortName;
+		return DSD::ApplyConditionalName(state.original, a_allowed, a_entry.text, [&] {
 			return a_shortName ? PortedConstFields::ReadNpcShortName(a_base) : ConstTranslation::ReadOwnName(a_base);
 		}, write);
 	}
@@ -295,10 +304,28 @@ namespace
 				}
 			}
 			g_totals.persistentOnly += persistentOnly;
+			boost::unordered_flat_set<StateKey> decided;
 			decisions.ForEach([&](const NameKey& a_key, bool a_allowed) {
 				const auto& [entry, base, shortName] = a_key;
 				writes += Apply(*table, *entry, base, shortName, a_allowed);
+				decided.insert({ table.get(), entry, base->GetFormID() });
 			});
+			// A name whose base has no loaded reference this tick: no reference allows it, so the original returns
+			// (the next reference to load must not show a stale translation). State for a form that is gone, such as
+			// an unloaded leveled copy, or for a name already showing its original, is dropped.
+			std::vector<StateKey> idle;
+			for (const auto& [key, state] : g_names) {
+				if (std::get<0>(key) == table.get() && !decided.contains(key)) {
+					idle.push_back(key);
+				}
+			}
+			for (const auto& key : idle) {
+				const auto& state = g_names.find(key)->second;
+				if (state.original && DSD::LookupFormByID(std::get<2>(key)) == state.base) {
+					writes += Apply(*table, *std::get<1>(key), state.base, state.shortName, false);
+				}
+				g_names.erase(key);
+			}
 
 			// Measured before the diagnostic block below, whose second traversal is not part of the scan
 			const auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
